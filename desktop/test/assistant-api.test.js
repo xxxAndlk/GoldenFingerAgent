@@ -200,7 +200,7 @@ test('AssistantApi reads and saves LLM settings', async () => {
   assert.deepEqual(JSON.parse(requests[1].options.body), {
     base_url: 'https://example.com/v1', model: 'model-1', api_key: '****1234', protocol: 'responses',
     // 生成参数随模型一起保存；未填写时为 0/空，由服务端回落默认值。
-    reasoning_effort: '', max_context: 0, max_output: 0, temperature: 0,
+    reasoning_effort: '', max_context: 0, max_output: 0, temperature: 0, source: '',
   });
 });
 
@@ -247,7 +247,7 @@ test('AssistantApi delegates with an optional project directory', async () => {
   await api.delegateAgent('bma', '修复测试', 'D:\\project');
   assert.equal(request.url, 'http://127.0.0.1:8080/api/agents/delegate');
   assert.deepEqual(JSON.parse(request.options.body), {
-    agent_id: 'bma', task: '修复测试', work_dir: 'D:\\project',
+    agent_id: 'bma', task: '修复测试', work_dir: 'D:\\project', session_id: '', model: '',
   });
 });
 
@@ -313,5 +313,40 @@ test('AssistantApi exposes relay pairing endpoints', async () => {
     'POST /api/relay/pair-code',
     'GET /api/relay/channels',
     'DELETE /api/relay/channels/ch-1',
+  ]);
+});
+
+test('AssistantApi lists, reads and opens native Agent sessions', async () => {
+  const requests = [];
+  const api = new AssistantApi({
+    baseUrl: 'http://127.0.0.1:8080',
+    fetchImpl: async (url, options) => {
+      requests.push({ url, method: options.method });
+      return { ok: true, json: async () => ({ sessions: [], messages: [] }) };
+    },
+  });
+  await api.listAgentSessions({ agentId: 'ohmygame', workspace: 'D:\demo', limit: 10 });
+  await api.readAgentSession('session-1', 'ohmygame', 5);
+  await api.openAgentSession('session-1', 'ohmygame');
+  assert.match(requests[0].url, /\/api\/agents\/sessions\?agent_id=ohmygame/);
+  assert.match(requests[1].url, /\/api\/agents\/sessions\/session-1\/messages\?limit=5&agent_id=ohmygame/);
+  assert.match(requests[2].url, /\/api\/agents\/sessions\/session-1\/open\?agent_id=ohmygame/);
+  assert.equal(requests[2].method, 'POST');
+});
+
+test('AssistantApi lists and applies scanned Agent models', async () => {
+  const requests = [];
+  const api = new AssistantApi({
+    baseUrl: 'http://127.0.0.1:8080',
+    fetchImpl: async (url, options) => {
+      requests.push({ url, method: options.method });
+      return { ok: true, json: async () => ({ models: [], warnings: [] }) };
+    },
+  });
+  await api.getAgentModels();
+  await api.useAgentModel('am_123');
+  assert.deepEqual(requests.map(item => `${item.method} ${item.url.replace('http://127.0.0.1:8080', '')}`), [
+    'GET /api/settings/agent-models',
+    'POST /api/settings/agent-models/am_123/use',
   ]);
 });

@@ -115,22 +115,26 @@ func IsWaitingStatus(status string) bool {
 }
 
 type WorkTask struct {
-	ID                 string     `json:"id"`
-	OwnerUserID        string     `json:"owner_user_id"`
-	Title              string     `json:"title"`
-	Goal               string     `json:"goal"`
-	CompletionCriteria string     `json:"completion_criteria"`
-	Status             string     `json:"status"`
-	Priority           int        `json:"priority"`
-	CurrentJobID       string     `json:"current_job_id,omitempty"`
-	CurrentSessionID   string     `json:"current_session_id,omitempty"`
-	Profile            string     `json:"profile"`
-	SourceTriggerID    string     `json:"source_trigger_id,omitempty"`
-	IdempotencyKey     string     `json:"idempotency_key"`
-	Version            int        `json:"version"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	ID                 string `json:"id"`
+	OwnerUserID        string `json:"owner_user_id"`
+	Title              string `json:"title"`
+	Goal               string `json:"goal"`
+	CompletionCriteria string `json:"completion_criteria"`
+	Status             string `json:"status"`
+	Priority           int    `json:"priority"`
+	CurrentJobID       string `json:"current_job_id,omitempty"`
+	CurrentSessionID   string `json:"current_session_id,omitempty"`
+	// ExternalAgentID/ExternalSessionID 记录用户明确登记进金手指的外部 Agent 会话。
+	// 它不是 Worker 的内部会话；Worker 启动时仍会创建自己的 chat_session。
+	ExternalAgentID   string     `json:"external_agent_id,omitempty"`
+	ExternalSessionID string     `json:"external_session_id,omitempty"`
+	Profile           string     `json:"profile"`
+	SourceTriggerID   string     `json:"source_trigger_id,omitempty"`
+	IdempotencyKey    string     `json:"idempotency_key"`
+	Version           int        `json:"version"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 }
 
 type WorkTaskLiveState struct {
@@ -184,14 +188,16 @@ func NewWorkTaskRepo(q Querier) *WorkTaskRepo { return &WorkTaskRepo{q: q} }
 func (d *DB) WorkTasks() *WorkTaskRepo { return NewWorkTaskRepo(d) }
 
 const workTaskColumns = `id, owner_user_id, title, goal, completion_criteria, status, priority,
-	current_job_id, current_session_id, profile, source_trigger_id, idempotency_key, version,
+	current_job_id, current_session_id, external_agent_id, external_session_id,
+	profile, source_trigger_id, idempotency_key, version,
 	created_at, updated_at, completed_at`
 
 func scanWorkTask(row interface{ Scan(...any) error }) (*WorkTask, error) {
 	var t WorkTask
 	var completed sql.NullTime
 	if err := row.Scan(&t.ID, &t.OwnerUserID, &t.Title, &t.Goal, &t.CompletionCriteria,
-		&t.Status, &t.Priority, &t.CurrentJobID, &t.CurrentSessionID, &t.Profile,
+		&t.Status, &t.Priority, &t.CurrentJobID, &t.CurrentSessionID,
+		&t.ExternalAgentID, &t.ExternalSessionID, &t.Profile,
 		&t.SourceTriggerID, &t.IdempotencyKey, &t.Version, &t.CreatedAt, &t.UpdatedAt,
 		&completed); err != nil {
 		return nil, err
@@ -223,12 +229,12 @@ func (r *WorkTaskRepo) Create(ctx context.Context, t *WorkTask) error {
 	t.CreatedAt, t.UpdatedAt = now, now
 	_, err := r.q.ExecContext(ctx, `INSERT INTO work_task
 		(id, owner_user_id, title, goal, completion_criteria, status, priority,
-		 current_job_id, current_session_id, profile, source_trigger_id, idempotency_key,
-		 version, created_at, updated_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+		 current_job_id, current_session_id, external_agent_id, external_session_id,
+		 profile, source_trigger_id, idempotency_key, version, created_at, updated_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
 		t.ID, t.OwnerUserID, t.Title, t.Goal, t.CompletionCriteria, t.Status, t.Priority,
-		t.CurrentJobID, t.CurrentSessionID, t.Profile, t.SourceTriggerID, t.IdempotencyKey,
-		now, now)
+		t.CurrentJobID, t.CurrentSessionID, t.ExternalAgentID, t.ExternalSessionID,
+		t.Profile, t.SourceTriggerID, t.IdempotencyKey, now, now)
 	if isUniqueViolation(err) {
 		return ErrConflict
 	}
@@ -390,6 +396,130 @@ func (r *WorkTaskRepo) SetCurrentJob(ctx context.Context, ownerID, id, jobID, se
 		updated_at = ? WHERE owner_user_id = ? AND id = ?`,
 		jobID, sessionID, at, ownerID, id)
 	return err
+}
+
+// SetExternalSession 记录用户明确登记进金手指的外部 Agent 会话。
+func (r *WorkTaskRepo) SetExternalSession(ctx context.Context, ownerID, id, agentID, sessionID string, at time.Time) error {
+	_, err := r.q.ExecContext(ctx, `UPDATE work_task SET external_agent_id = ?, external_session_id = ?, updated_at = ?
+		WHERE owner_user_id = ? AND id = ?`, strings.TrimSpace(agentID), strings.TrimSpace(sessionID), at, ownerID, id)
+	return err
+}
+
+// ListMissingExternalSessions 返回旧版本登记、但还没有 external_* 字段的任务。
+func (r *WorkTaskRepo) ListMissingExternalSessions(ctx context.Context, limit int) ([]WorkTask, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	rows, err := r.q.QueryContext(ctx, `SELECT `+workTaskColumns+` FROM work_task
+		WHERE external_session_id = '' AND goal LIKE '%【外部 Agent 会话%'
+		ORDER BY created_at LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WorkTask, 0)
+	for rows.Next() {
+		item, err := scanWorkTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// WorkerSessionIDs 返回当前 owner 下由 WorkTask 绑定/创建的 Worker 会话集合。
+// 外部 Agent 自己的历史会话不在 work_task 里，因此不会被当成 Worker。
+func (r *WorkTaskRepo) WorkerSessionIDs(ctx context.Context, ownerID string) (map[string]bool, error) {
+	rows, err := r.q.QueryContext(ctx, `SELECT current_session_id, external_session_id FROM work_task
+		WHERE owner_user_id = ? AND status <> 'cancelled'
+		  AND (current_session_id <> '' OR external_session_id <> '')`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var internalID, externalID string
+		if err := rows.Scan(&internalID, &externalID); err != nil {
+			return nil, err
+		}
+		if internalID != "" {
+			out[internalID] = true
+		}
+		if externalID != "" {
+			out[externalID] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// SetCurrentSession 只记录任务绑定的 Worker 会话，不改动 current_job_id。
+// Worker 可能在执行段结束前就创建好会话；提前落库后，后续执行段与
+// Router 的 reuse_worker 都能复用同一个会话，而不是每次新开一个。
+func (r *WorkTaskRepo) SetCurrentSession(ctx context.Context, ownerID, id, sessionID string, at time.Time) error {
+	_, err := r.q.ExecContext(ctx, `UPDATE work_task SET current_session_id = ?, updated_at = ?
+		WHERE owner_user_id = ? AND id = ?`, sessionID, at, ownerID, id)
+	return err
+}
+
+// WorkerSessionRow 是 WorkTask 与其实体 Worker 会话的只读投影，供 Router 导航使用。
+// 会话优先取 work_task.current_session_id；旧数据没有绑定时回退到最近一条
+// kind=worker 且绑定该任务的 chat_session。
+type WorkerSessionRow struct {
+	WorkTaskID string    `json:"work_task_id"`
+	SessionID  string    `json:"session_id"`
+	JobID      string    `json:"job_id,omitempty"`
+	AgentID    string    `json:"agent_id,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	Title      string    `json:"title"`
+	Goal       string    `json:"goal,omitempty"`
+	Status     string    `json:"status"`
+	Profile    string    `json:"profile,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// ListWorkerSessions 返回可导航的 Worker 会话目录。终态 completed/failed/
+// pending_acceptance 仍会返回：它们可以复用原会话继续做，而不是新开 Worker。
+// 已取消任务不可复用，直接排除。
+func (r *WorkTaskRepo) ListWorkerSessions(ctx context.Context, ownerID string, limit int) ([]WorkerSessionRow, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	rows, err := r.q.QueryContext(ctx, `
+		SELECT t.id, t.title, t.goal, t.status, t.profile, t.updated_at,
+			COALESCE(NULLIF(t.current_session_id, ''),
+				(SELECT s.id FROM chat_session s
+				 WHERE s.owner_user_id = t.owner_user_id AND s.work_task_id = t.id AND s.kind = 'worker'
+				 ORDER BY s.updated_at DESC, s.created_at DESC LIMIT 1), '') AS session_id,
+			COALESCE(NULLIF(t.current_job_id, ''),
+				(SELECT j.id FROM agent_job j
+				 WHERE j.owner_user_id = t.owner_user_id AND j.work_task_id = t.id
+				 ORDER BY j.created_at DESC LIMIT 1), '') AS job_id,
+			COALESCE((SELECT j.agent_id FROM agent_job j
+				 WHERE j.owner_user_id = t.owner_user_id AND j.work_task_id = t.id
+				 ORDER BY j.created_at DESC LIMIT 1), '') AS agent_id,
+			COALESCE((SELECT j.model FROM agent_job j
+				 WHERE j.owner_user_id = t.owner_user_id AND j.work_task_id = t.id
+				 ORDER BY j.created_at DESC LIMIT 1), '') AS model
+		FROM work_task t
+		WHERE t.owner_user_id = ? AND t.status <> 'cancelled'
+		ORDER BY (session_id <> '') DESC, t.updated_at DESC, t.id DESC LIMIT ?`,
+		ownerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WorkerSessionRow, 0, limit)
+	for rows.Next() {
+		var item WorkerSessionRow
+		if err := rows.Scan(&item.WorkTaskID, &item.Title, &item.Goal, &item.Status,
+			&item.Profile, &item.UpdatedAt, &item.SessionID, &item.JobID, &item.AgentID, &item.Model); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 type WorkTaskLiveStateRepo struct{ q Querier }

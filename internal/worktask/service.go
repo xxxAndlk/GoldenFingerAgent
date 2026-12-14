@@ -59,6 +59,12 @@ type CreateInput struct {
 	CreatedBy          string
 	JobThreadID        string
 	JobParentTriggerID string
+	// SessionID 在创建时就绑定 Worker 的内部会话（通常为空，由 Worker 创建）。
+	SessionID string
+	// ExternalAgentID/ExternalSessionID 是用户明确登记的外部 Agent 会话，
+	// 与 Worker 内部会话分开保存，避免把外部 session 当成 chat_session。
+	ExternalAgentID   string
+	ExternalSessionID string
 }
 
 type MessageResult struct {
@@ -128,8 +134,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		OwnerUserID: ownerID, Title: title, Goal: goal,
 		CompletionCriteria: strings.TrimSpace(in.CompletionCriteria),
 		Status:             status, Priority: in.Priority, Profile: profile,
-		SourceTriggerID: strings.TrimSpace(in.SourceTriggerID),
-		IdempotencyKey:  idempotencyKey, CreatedAt: now, UpdatedAt: now,
+		SourceTriggerID:   strings.TrimSpace(in.SourceTriggerID),
+		CurrentSessionID:  strings.TrimSpace(in.SessionID),
+		ExternalAgentID:   strings.TrimSpace(in.ExternalAgentID),
+		ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
+		IdempotencyKey:    idempotencyKey, CreatedAt: now, UpdatedAt: now,
 	}
 	var job *store.AgentJob
 	err = s.DB.WithTx(ctx, func(tx *sql.Tx) error {
@@ -156,7 +165,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		}
 		if in.Start {
 			job, err = createJobTx(ctx, repos, task, task.Goal, "task:"+task.ID+":primary",
-				strings.TrimSpace(in.JobThreadID), strings.TrimSpace(in.JobParentTriggerID), "", now)
+				strings.TrimSpace(in.JobThreadID), strings.TrimSpace(in.JobParentTriggerID), strings.TrimSpace(in.SessionID), now)
 			if err != nil {
 				return err
 			}
@@ -172,6 +181,44 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		s.enqueue(ctx, ownerID, task.ID, job.ID)
 	}
 	return task, nil
+}
+
+// BackfillExternalSessions 把旧版本登记任务 Goal 里的 Agent/Session ID
+// 补写进 external_* 字段。它只读 Goal 的固定格式，不改任务状态或 Goal。
+func (s *Service) BackfillExternalSessions(ctx context.Context) (int, error) {
+	repos := store.NewRepos(s.DB)
+	items, err := repos.WorkTasks.ListMissingExternalSessions(ctx, 500)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, task := range items {
+		agentID, sessionID := parseExternalSessionGoal(task.Goal)
+		if sessionID == "" {
+			continue
+		}
+		if err := repos.WorkTasks.SetExternalSession(ctx, task.OwnerUserID, task.ID, agentID, sessionID, s.now()); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+func parseExternalSessionGoal(goal string) (agentID, sessionID string) {
+	for _, line := range strings.Split(goal, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "Agent："):
+			value := strings.TrimSpace(strings.TrimPrefix(line, "Agent："))
+			if start := strings.LastIndex(value, "（"); start >= 0 {
+				agentID = strings.TrimSuffix(strings.TrimSpace(value[start+len("（"):]), "）")
+			}
+		case strings.HasPrefix(line, "Session ID："):
+			sessionID = strings.TrimSpace(strings.TrimPrefix(line, "Session ID："))
+		}
+	}
+	return agentID, sessionID
 }
 
 func (s *Service) Get(ctx context.Context, ownerID, id string) (*Detail, error) {
@@ -319,7 +366,10 @@ func (s *Service) addInboxMessage(ctx context.Context, ownerID, taskID, text str
 				return err
 			}
 			if active == nil {
-				job, err := createJobTx(ctx, repos, task, "任务补充："+text,
+				// 新执行段的 Job 目标只放任务原有目标；本次消息正文由 Inbox
+				// 在 BeforeStep 消费并包裹成「不可信数据」。不要把 Trigger/Thread
+				// 原文写进 Job 目标，否则它会绕过包装直接进入模型。
+				job, err := createJobTx(ctx, repos, task, "继续执行任务："+task.Goal,
 					"task:"+taskID+":segment:"+item.ID, "", "", task.CurrentSessionID, now)
 				if err != nil {
 					return err
@@ -632,6 +682,22 @@ func (s *Service) Wait(ctx context.Context, ownerID, taskID, jobID, sessionID st
 		})
 	})
 	return updated, err
+}
+
+// BindSession 记录 WorkTask 对应的 Worker 会话。会话可以在执行段开始前
+// 预创建，因此这里不要求任务处于某个特定状态，也不推进状态机；
+// 只负责让后续执行段、TaskIndex 与 Router 复用同一个会话。
+func (s *Service) BindSession(ctx context.Context, ownerID, taskID, sessionID string) error {
+	taskID = strings.TrimSpace(taskID)
+	sessionID = strings.TrimSpace(sessionID)
+	if taskID == "" || sessionID == "" {
+		return fmt.Errorf("%w: task_id 与 session_id 不能为空", ErrInvalid)
+	}
+	repos := store.NewRepos(s.DB)
+	if _, err := repos.WorkTasks.Get(ctx, ownerID, taskID); err != nil {
+		return err
+	}
+	return repos.WorkTasks.SetCurrentSession(ctx, ownerID, taskID, sessionID, s.now())
 }
 
 // SetActive 在执行段开始时把 queued 任务推进到 active。

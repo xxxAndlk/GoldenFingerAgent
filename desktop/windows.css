@@ -1,5 +1,5 @@
 /* =====================================================================
-   金手指管家 · 桌面管理窗口（Agent 调度 / 设置 / CC Switch）
+   金手指管家 · 桌面管理窗口（Agent 调度 / 设置 / Magpie）
    Apple 设计语言：macOS“系统设置”式分组卡片 + 分段控件 + 内嵌表单
    ===================================================================== */
 
@@ -680,7 +680,7 @@ select {
 }
 .a2a-grid button { grid-column: 1 / -1; }
 
-/* ---------- CC Switch 供应商 ---------- */
+/* ---------- Magpie 模型网关 ---------- */
 .provider-list { display: grid; gap: 8px; }
 .provider-row {
   display: flex;
@@ -757,3 +757,69 @@ select {
     transition-duration: .001ms !important;
   }
 }
+
+/* Agent 原生会话 */
+.session-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.session-item-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-meta { margin-top: 5px; color: var(--label-3); font-size: 11.5px; overflow-wrap: anywhere; }
+.session-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.session-actions button { min-height: 26px; padding: 0 10px; font-size: 12px; }
+.session-messages {
+  max-height: 280px;
+  margin: 10px 0 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--fill-2);
+  color: var(--label-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.directory-row select {
+  min-width: 0;
+  padding: 0 11px;
+  border: .5px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+/* 扫描结果优先，手动配置收进高级折叠区 */
+.saved-models {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: .5px solid var(--separator);
+}
+.saved-models > summary {
+  cursor: pointer;
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.saved-models[open] > summary { color: var(--label); }
+
+/* 扫描结果按来源分组，避免几十条模型一次刷屏 */
+.model-group { list-style: none; }
+.model-group > details {
+  border: .5px solid var(--separator);
+  border-radius: 12px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.model-group > details > summary {
+  cursor: pointer;
+  padding: 11px 13px;
+  color: var(--label);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.model-group > details > .model-list {
+  padding: 0 10px 10px;
+}
+.model-group .model-row { background: var(--surface); }

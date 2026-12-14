@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"goldenfinger/agent/internal/memory"
@@ -18,8 +19,9 @@ import (
 func resolvePendingImpl(ctx context.Context, s *Session, userText string, rt *Runtime, now time.Time) (*TurnResult, bool) {
 	p := s.Pending
 	if p.Expired(now) {
+		// 过期澄清不能吞掉用户的新请求：丢掉旧假设，让本轮走正常路由。
 		s.Pending = nil
-		return &TurnResult{Reply: "刚才的事情先放一放吧。你还有什么需要我帮忙的吗？"}, true
+		return nil, false
 	}
 
 	outcome, opt := nlu.Match(p, userText)
@@ -70,7 +72,7 @@ func resolveTaskConfirm(ctx context.Context, s *Session, rt *Runtime, p *nlu.Pen
 		}
 		res, err := scheduleTask(ctx, &ToolContext{Session: s, Runtime: rt}, u, tp, tp.PersonID, absTime, tp.Confidence, nil, true)
 		if err != nil {
-			return &TurnResult{Reply: "记的时候出了点问题："+sanitizeFailure(err)+"。再说一次好吗？"}, true
+			return &TurnResult{Reply: "记的时候出了点问题：" + sanitizeFailure(err) + "。再说一次好吗？"}, true
 		}
 		return resultFromTool(res), true
 	case nlu.MatchNone:
@@ -134,7 +136,7 @@ func resolvePersonDisambig(ctx context.Context, s *Session, rt *Runtime, p *nlu.
 		}
 		res, err := scheduleTask(ctx, &ToolContext{Session: s, Runtime: rt}, u, tp, personID, absTime, tp.Confidence, nil, true)
 		if err != nil {
-			return &TurnResult{Reply: "记的时候出了点问题："+sanitizeFailure(err)+"。再说一次好吗？"}, true
+			return &TurnResult{Reply: "记的时候出了点问题：" + sanitizeFailure(err) + "。再说一次好吗？"}, true
 		}
 		return resultFromTool(res), true
 
@@ -144,14 +146,14 @@ func resolvePersonDisambig(ctx context.Context, s *Session, rt *Runtime, p *nlu.
 		}
 		res, err := saveFactFlow(ctx, &ToolContext{Session: s, Runtime: rt}, u, *dp.Fact, personID)
 		if err != nil {
-			return &TurnResult{Reply: "记的时候出了点问题："+sanitizeFailure(err)+"。再说一次好吗？"}, true
+			return &TurnResult{Reply: "记的时候出了点问题：" + sanitizeFailure(err) + "。再说一次好吗？"}, true
 		}
 		return resultFromTool(res), true
 
 	case "query_person":
 		view, err := rt.Tools.Memory.GetPersonView(ctx, u.ID, personID)
 		if err != nil {
-			return &TurnResult{Reply: "这次没查到："+sanitizeFailure(err)+"。稍后再试，或者换个问法。"}, true
+			return &TurnResult{Reply: "这次没查到：" + sanitizeFailure(err) + "。稍后再试，或者换个问法。"}, true
 		}
 		reply := fmt.Sprintf("关于%s，我记着这些：", view.Person.CanonicalName)
 		for i, f := range view.Facts {
@@ -188,7 +190,7 @@ func resolveFactConfirm(ctx context.Context, s *Session, rt *Runtime, p *nlu.Pen
 		fp.Confidence = 0.95 // 用户已确认
 		res, err := saveFactFlow(ctx, &ToolContext{Session: s, Runtime: rt}, u, fp, fp.PersonID)
 		if err != nil {
-			return &TurnResult{Reply: "记的时候出了点问题："+sanitizeFailure(err)+"。再说一次好吗？"}, true
+			return &TurnResult{Reply: "记的时候出了点问题：" + sanitizeFailure(err) + "。再说一次好吗？"}, true
 		}
 		return resultFromTool(res), true
 	default:
@@ -216,6 +218,12 @@ func resolveTimeMissing(ctx context.Context, s *Session, rt *Runtime, p *nlu.Pen
 	}
 	tr, ok := parseTime(&ToolContext{Session: s, Runtime: rt}, userText, now, loadLocation(u.TZ))
 	if !ok {
+		// 用户没有给时间，而是在说一件新事情（例如“把会话注册成任务”）：
+		// 放弃旧的时间澄清，交给正常路由，避免一直追问“什么时候提醒”。
+		if outcome == nlu.MatchNone && looksLikeNewRequest(userText) {
+			s.Pending = nil
+			return nil, false
+		}
 		// 带候选重新问一次；保持待办存活但重置 TTL。
 		p.ExpiresAt = now.Add(nlu.DefaultPendingTTL)
 		return &TurnResult{Reply: "我还是没听明白时间。比如说「明天早上8点」或者「20分钟后」，要什么时候呢？"}, true
@@ -235,9 +243,30 @@ func resolveTimeMissing(ctx context.Context, s *Session, rt *Runtime, p *nlu.Pen
 	}
 	res, err := scheduleTask(ctx, &ToolContext{Session: s, Runtime: rt}, u, tp, tp.PersonID, &absTime, score, nil, true)
 	if err != nil {
-		return &TurnResult{Reply: "记的时候出了点问题："+sanitizeFailure(err)+"。再说一次好吗？"}, true
+		return &TurnResult{Reply: "记的时候出了点问题：" + sanitizeFailure(err) + "。再说一次好吗？"}, true
 	}
 	return resultFromTool(res), true
+}
+
+// looksLikeNewRequest 判断“时间澄清失败”的这句话是不是在说新任务/新话题，
+// 而不是一个含糊的时间回答。只用于放弃过期的冻结假设，不参与时间解析。
+func looksLikeNewRequest(text string) bool {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" {
+		return false
+	}
+	if len([]rune(t)) >= 12 {
+		return true
+	}
+	for _, cue := range []string{
+		"任务", "会话", "注册", "新建", "创建", "继续", "打开", "看看", "读取", "整理",
+		"帮我", "把", "用", "agent", "ohmygame", "pi", "claude", "codex", "bma",
+	} {
+		if strings.Contains(t, cue) {
+			return true
+		}
+	}
+	return false
 }
 
 // resultFromTool 把工具结果映射为轮次结果（回复文本取自 data.reply）。

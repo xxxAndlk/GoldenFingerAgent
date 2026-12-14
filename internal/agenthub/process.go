@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,8 @@ func runningCLIProcesses(ctx context.Context) []Process {
 		{"@moonshot-ai/kimi-code", "kimi-code"},
 		{"@anthropic-ai/claude-code", "claude"},
 		{"@mariozechner/pi-coding-agent", "pi"},
+		{"@openai/codex", "codex"},
+		{"@earendil-works/pi-coding-agent", "pi"},
 		{"hermes-agent", "hermes"},
 	}
 	var processes []Process
@@ -190,4 +193,15 @@ try {
 		return Invocation{}, fmt.Errorf("桌面提交失败：%w：%s", err, strings.TrimSpace(string(output)))
 	}
 	return Invocation{AgentID: agent.ID, Kind: agent.Kind, Output: "任务已提交到 " + agent.Name + " 桌面窗口；执行结果可由协作模式继续记录。", State: "submitted"}, nil
+}
+
+// firstExistingPath 展开 %ENV% 后返回第一个存在的文件，用于桌面软件的已知安装位置。
+func firstExistingPath(paths []string) string {
+	for _, candidate := range paths {
+		candidate = os.ExpandEnv(candidate)
+		if fileExists(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }

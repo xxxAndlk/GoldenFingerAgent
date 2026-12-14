@@ -514,3 +514,31 @@ func TestIntentToolCreateAndCancel(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+func TestTimeMissingPendingAbandonedOnNewRequest(t *testing.T) {
+	sess, rt, _ := testHarness(t)
+	payload, _ := json.Marshal(nlu.TimeMissingPayload{Task: nlu.TaskPayload{
+		RawText: "OhMyGame 会话注册成任务", Kind: "intent", Title: "注册会话", Confidence: 0.8,
+	}})
+	sess.Pending = nlu.NewPending(nlu.PendingTimeMissing, payload, "你想让我什么时候提醒你呢？", nil, fixedNow)
+	res, done := ResolvePending(context.Background(), sess, "OhMyGame中有两个会话，注册成任务", rt, fixedNow)
+	if done {
+		t.Fatalf("new request must not be treated as a time answer: %+v", res)
+	}
+	if sess.Pending != nil {
+		t.Fatal("stale time clarification must be abandoned")
+	}
+}
+
+func TestExpiredPendingDoesNotSwallowNewRequest(t *testing.T) {
+	sess, rt, _ := testHarness(t)
+	payload, _ := json.Marshal(nlu.TimeMissingPayload{Task: nlu.TaskPayload{Title: "旧提醒"}})
+	sess.Pending = nlu.NewPending(nlu.PendingTimeMissing, payload, "什么时候？", nil, fixedNow.Add(-time.Hour))
+	res, done := ResolvePending(context.Background(), sess, "新建任务：整理会话", rt, fixedNow)
+	if done {
+		t.Fatalf("expired pending must fall through: %+v", res)
+	}
+	if sess.Pending != nil {
+		t.Fatal("expired pending must be cleared")
+	}
+}

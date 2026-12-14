@@ -12,9 +12,14 @@ const searchStatus = document.querySelector('#search-status');
 const relaySaved = document.querySelector('#relay-saved');
 const modelForm = document.querySelector('#settings-form');
 const modelEditorTitle = document.querySelector('#model-editor-title');
+const agentModelSection = document.querySelector('#agent-model-section');
+const agentModelList = document.querySelector('#agent-model-list');
+const agentModelStatus = document.querySelector('#agent-model-status');
+const agentModelRefresh = document.querySelector('#agent-model-refresh');
 
 // 当前正在编辑的方案 id；空串表示「新建」。
 let editingModelId = '';
+let editingModelSource = '';
 let activeEnvelope = null;
 
 function fieldValue(id) {
@@ -45,7 +50,10 @@ function fillEditor(model) {
 }
 
 function openEditor({ id = '', title = '新增模型', model = {} } = {}) {
+  const saved = document.querySelector('#saved-models');
+  if (saved) saved.open = true;
   editingModelId = id;
+  editingModelSource = model.source || '';
   modelEditorTitle.textContent = title;
   fillEditor(model);
   modelForm.hidden = false;
@@ -55,6 +63,7 @@ function openEditor({ id = '', title = '新增模型', model = {} } = {}) {
 
 function closeEditor() {
   editingModelId = '';
+  editingModelSource = '';
   modelForm.hidden = true;
 }
 
@@ -92,9 +101,10 @@ function renderModels(models) {
     const name = document.createElement('strong');
     name.textContent = model.name || model.model;
     const meta = document.createElement('small');
-    const parts = [model.model, model.protocol === 'responses' ? 'Responses' : 'Chat Completions'];
+    const parts = [model.model, model.protocol === 'anthropic_messages' ? 'Anthropic Messages' : (model.protocol === 'responses' ? 'Responses' : 'Chat Completions')];
     parts.push(effortLabel(model.reasoning_effort));
     if (model.max_output) parts.push(`输出 ${model.max_output}`);
+    if (model.source) parts.push(`来源 ${model.source}`);
     if (!model.has_key) parts.push('缺少 Key');
     meta.textContent = parts.join(' · ');
     info.append(name, meta);
@@ -158,6 +168,125 @@ function renderModels(models) {
   }
 }
 
+// renderAgentModels 展示从其它 Agent 配置里发现、去重后的模型。
+// 点击「使用」由服务端读取原配置里的密钥，前端始终只看到掩码。
+function activeModelSignature() {
+  const llm = activeEnvelope && activeEnvelope.llm;
+  if (!llm) return '';
+  return `${String(llm.base_url || '').replace(/\/$/, '').toLowerCase()}\u0000${llm.model || ''}`;
+}
+
+function modelSignature(model) {
+  return `${String(model.base_url || '').replace(/\/$/, '').toLowerCase()}\u0000${model.model || ''}`;
+}
+
+function agentModelGroup(model) {
+  const source = String(model.source || '');
+  if (source.startsWith('Magpie')) return 'Magpie';
+  if (source.startsWith('OhMyGame')) return 'OhMyGame';
+  if (source.startsWith('Claude Code')) return 'Claude Code';
+  if (source.startsWith('Pi')) return 'Pi';
+  return source.split(' · ')[0] || '其它';
+}
+
+function renderAgentModels(models, warnings) {
+  if (!agentModelSection || !agentModelList || !agentModelStatus) return;
+  agentModelList.textContent = '';
+  // 用户明确要求只看 Magpie：其他 Agent 的模型仍可被底层扫描，但不在设置页展示。
+  const list = (models || []).filter(model => String(model.source || '').startsWith('Magpie'));
+  agentModelSection.hidden = false;
+  const active = activeModelSignature();
+  if (!list.length) {
+    const empty = document.createElement('li');
+    empty.className = 'model-empty';
+    empty.textContent = '没有扫描到 Magpie 模型。请确认 Magpie 网关已启动并启用模型后点「重新扫描」。';
+    agentModelList.append(empty);
+  }
+
+  const groups = new Map();
+  for (const model of list) {
+    const name = agentModelGroup(model);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(model);
+  }
+  const order = ['Magpie', 'Claude Code', 'Pi', 'OhMyGame'];
+  const sorted = [...groups.entries()].sort((a, b) => {
+    const ai = order.indexOf(a[0]);
+    const bi = order.indexOf(b[0]);
+    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a[0].localeCompare(b[0]);
+  });
+
+  for (const [groupName, groupModels] of sorted) {
+    const item = document.createElement('li');
+    item.className = 'model-group';
+    const group = document.createElement('details');
+    // Magpie/Claude/Pi 默认展开；OhMyGame 的模型目录通常几十条，默认折叠避免刷屏。
+    group.open = groupName !== 'OhMyGame';
+    const summary = document.createElement('summary');
+    summary.textContent = `${groupName} · ${groupModels.length} 个模型`;
+    group.append(summary);
+    const inner = document.createElement('ul');
+    inner.className = 'model-list';
+    for (const model of groupModels) {
+      const row = document.createElement('li');
+      const isActive = active !== '' && modelSignature(model) === active;
+      row.className = `model-row${isActive ? ' active' : ''}`;
+      const info = document.createElement('span');
+      info.className = 'model-info';
+      const name = document.createElement('strong');
+      name.textContent = model.name || model.model;
+      const meta = document.createElement('small');
+      const parts = [model.model, model.protocol === 'anthropic_messages' ? 'Anthropic Messages' : (model.protocol === 'responses' ? 'Responses' : 'Chat Completions')];
+      if (model.source) parts.push(model.source);
+      if (model.sources && model.sources.length > 1) parts.push(`合并 ${model.sources.length} 个来源`);
+      if (!model.has_key) parts.push('缺少 Key，不能切换');
+      meta.textContent = parts.join(' · ');
+      info.append(name, meta);
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.className = 'link-button';
+      use.textContent = isActive ? '当前使用' : (model.has_key ? '使用' : '缺少 Key');
+      use.disabled = isActive || !model.has_key;
+      use.addEventListener('click', async () => {
+        use.disabled = true;
+        use.textContent = '切换中…';
+        try {
+          replaceEnvelope(await api.useAgentModel(model.id));
+          const message = `已切换为「${model.name || model.model}」（来源：${model.source || '其它 Agent'}）`;
+          settingsStatus.textContent = message;
+          await loadAgentModels();
+          agentModelStatus.textContent = `${message} ${agentModelStatus.textContent}`;
+        } catch (error) {
+          settingsStatus.textContent = `切换失败：${error.message}`;
+          use.disabled = false;
+          use.textContent = '使用';
+        }
+      });
+      row.append(info, use);
+      inner.append(row);
+    }
+    group.append(inner);
+    item.append(group);
+    agentModelList.append(item);
+  }
+
+  const summary = list.length
+    ? `Magpie 已启用 ${list.length} 个去重模型；点「使用」会写入金手指当前配置并立即生效。`
+    : '';
+  agentModelStatus.textContent = [summary, (warnings && warnings.length) ? `部分配置未读取：${warnings.join('；')}` : ''].filter(Boolean).join(' ');
+}
+async function loadAgentModels() {
+  if (!agentModelSection || !agentModelList || !agentModelStatus) return;
+  agentModelStatus.textContent = '正在读取其它 Agent 的模型配置…';
+  try {
+    const data = await api.getAgentModels();
+    renderAgentModels(data.models, data.warnings);
+  } catch (error) {
+    agentModelSection.hidden = false;
+    agentModelStatus.textContent = `读取失败：${error.message}`;
+  }
+}
+
 // replaceEnvelope 用服务端返回的完整设置刷新整个设置页。
 function replaceEnvelope(envelope) {
   activeEnvelope = envelope;
@@ -191,6 +320,7 @@ function renderOpacity(value) {
 async function loadSettings() {
   try {
     replaceEnvelope(await api.getSettings());
+    loadAgentModels();
   } catch (error) {
     modelSummary.textContent = `读取失败：${error.message}`;
     // 退回旧接口，至少保证当前模型可编辑。
@@ -221,6 +351,7 @@ modelForm.addEventListener('submit', async event => {
     reasoning_effort: fieldValue('#reasoning-effort'),
     max_context: Number(fieldValue('#max-context')) || 0,
     max_output: Number(fieldValue('#max-output')) || 0,
+    source: editingModelSource,
     active: true,
   };
   try {
@@ -238,6 +369,7 @@ modelForm.addEventListener('submit', async event => {
 document.querySelector('#model-new').addEventListener('click', () => {
   openEditor();
 });
+if (agentModelRefresh) agentModelRefresh.addEventListener('click', loadAgentModels);
 
 document.querySelector('#model-editor-cancel').addEventListener('click', () => {
   closeEditor();

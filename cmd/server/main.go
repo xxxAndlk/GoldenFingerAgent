@@ -19,6 +19,8 @@ import (
 
 	"goldenfinger/agent/internal/agent"
 	"goldenfinger/agent/internal/agenthub"
+	"goldenfinger/agent/internal/agentsessions"
+	"goldenfinger/agent/internal/agentshare"
 	"goldenfinger/agent/internal/collection"
 	"goldenfinger/agent/internal/compliance"
 	"goldenfinger/agent/internal/config"
@@ -207,7 +209,15 @@ func main() {
 	}
 
 	// ---- HTTP API ----
+	homeDir, _ := os.UserHomeDir()
+	agentSessionSvc := agentsessions.NewService(repos.ExternalSessions, homeDir, os.Getenv("APPDATA"), workspace)
+	agentSessionSvc.Tasks = repos.WorkTasks
 	agentHub := agenthub.New(workspace, filepath.Join(filepath.Dir(settingsPath), "agents.json"))
+	agentHub.Sessions = agentSessionSvc
+	sharedRegistry := agentshare.New()
+	sharedRegistry.SetSkillRoots(skillRoots)
+	sharedRegistry.Refresh(workspace, "")
+	agentHub.Shared = sharedRegistry
 
 	// 持久化异步任务队列：提交即返回 task_id，执行结果与通知落库，
 	// 长任务不再被一次 HTTP 请求的超时拖死（手机端也能重连查询/取消）。
@@ -228,7 +238,13 @@ func main() {
 	superAgent := superagent.New(db)
 	artifactRoot := filepath.Join(filepath.Dir(cfg.Database.Path), "artifacts")
 	workTasks := worktask.New(db)
+	if n, backfillErr := workTasks.BackfillExternalSessions(ctx); backfillErr != nil {
+		log.Printf("[worktask] backfill external sessions: %v", backfillErr)
+	} else if n > 0 {
+		log.Printf("[worktask] backfilled %d external session bindings", n)
+	}
 	workTasks.ArtifactRoot = artifactRoot
+	agentHub.Tasks = workTasks
 	artifactSvc := worktask.NewArtifactService(db, workTasks, artifactRoot)
 	artifactSvc.Workspace = workspace
 	svcs.Artifacts = artifactSvc
@@ -334,6 +350,8 @@ func main() {
 		DeviceGuard:     deviceGuard,
 		Inbox:           inboxSvc,
 		Agents:          agentHub,
+		Shared:          sharedRegistry,
+		AgentSessions:   agentSessionSvc,
 		Jobs:            jobQueue,
 		AgentDispatcher: jobQueue,
 		// 语音口令判定（唤醒词/指令窗口/片段合并）在 Go，手机只执行动作。
@@ -547,7 +565,10 @@ func main() {
 					var router superagent.Router = superagent.DeterministicRouter{}
 					if rt := api.EffectiveRuntime(); rt != nil && rt.LLM != nil &&
 						os.Getenv("GFA_SUPERAGENT_ROUTER") != "deterministic" {
-						router = &superagent.LLMRouter{Client: rt.LLM, Model: rt.Model, TaskIndex: superAgent.TaskIndex}
+						router = &superagent.LLMRouter{
+							Client: rt.LLM, Model: rt.Model,
+							TaskIndex: superAgent.TaskIndex, WorkerIndex: superAgent.WorkerSessions,
+						}
 					}
 					users, err := repos.Users.ListAll(ctx)
 					if err != nil {
@@ -596,7 +617,7 @@ func main() {
 			// 桌面版是双击启动、拿不到环境变量，所以默认找 settings.json 同目录的
 			// relay-ca.pem（与 relay.json 放在一起，便于用户手动替换）。
 			CAFile: relayCAFile(settingsPath),
-			Handle:    relay.ExecuteLocal(localAPIBase(cfg.Server.Addr), nil),
+			Handle: relay.ExecuteLocal(localAPIBase(cfg.Server.Addr), nil),
 			// 持久化指令回执：电脑重启后重投的指令不会执行第二遍。
 			Ledger: repos.RelayReceipts,
 			// v2 端会同时收到任务当前 Artifact 引用；文件正文仍由云端收件箱下载。

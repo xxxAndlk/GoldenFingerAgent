@@ -10,6 +10,8 @@ import (
 
 	"goldenfinger/agent/internal/agent"
 	"goldenfinger/agent/internal/extsvc/deepseek"
+	"goldenfinger/agent/internal/llm"
+	"goldenfinger/agent/internal/llm/anthropic"
 	"goldenfinger/agent/internal/llm/openai"
 	"goldenfinger/agent/internal/settings"
 )
@@ -26,6 +28,7 @@ type llmSettingsDTO struct {
 	MaxContext      int     `json:"max_context"`
 	MaxOutput       int     `json:"max_output"`
 	Temperature     float64 `json:"temperature"`
+	Source          string  `json:"source,omitempty"`
 	SettingsPath    string  `json:"settings_path"`
 }
 
@@ -42,6 +45,7 @@ type modelDTO struct {
 	MaxContext      int     `json:"max_context"`
 	MaxOutput       int     `json:"max_output"`
 	Temperature     float64 `json:"temperature"`
+	Source          string  `json:"source,omitempty"`
 	Active          bool    `json:"active"`
 }
 
@@ -93,6 +97,9 @@ func (s *Server) currentLLM() settings.LLM {
 		if cur.Temperature > 0 {
 			ls.Temperature = cur.Temperature
 		}
+		if cur.Source != "" {
+			ls.Source = cur.Source
+		}
 	}
 	ls.Protocol = openai.NormalizeProtocol(ls.Protocol, ls.BaseURL)
 	return ls
@@ -115,7 +122,12 @@ func (s *Server) effectiveRuntime() *agent.Runtime {
 		return rt
 	}
 	cp := *rt
-	cp.LLM = openai.NewWithProtocol(ls.BaseURL, ls.APIKey, ls.Model, ls.Protocol)
+	switch ls.Protocol {
+	case llm.ProtocolAnthropicMessages:
+		cp.LLM = anthropic.New(ls.BaseURL, ls.APIKey, ls.Model)
+	default:
+		cp.LLM = openai.NewWithProtocol(ls.BaseURL, ls.APIKey, ls.Model, ls.Protocol)
+	}
 	cp.Model = ls.Model
 	cp.Temperature = ls.Temperature
 	cp.MaxOutputTokens = ls.MaxOutput
@@ -161,7 +173,7 @@ func (s *Server) llmSettingsResponse(ls settings.LLM) llmSettingsDTO {
 		BaseURL: ls.BaseURL, Model: ls.Model, APIKey: maskKey(ls.APIKey), HasKey: ls.APIKey != "",
 		Protocol:        openai.NormalizeProtocol(ls.Protocol, ls.BaseURL),
 		ReasoningEffort: ls.ReasoningEffort, MaxContext: ls.MaxContext, MaxOutput: ls.MaxOutput,
-		Temperature: ls.Temperature, SettingsPath: s.settingsPath(),
+		Temperature: ls.Temperature, Source: ls.Source, SettingsPath: s.settingsPath(),
 	}
 }
 
@@ -192,7 +204,7 @@ func (s *Server) modelsResponse(ls settings.LLM) []modelDTO {
 			APIKey: maskKey(m.APIKey), HasKey: m.APIKey != "",
 			Protocol:        openai.NormalizeProtocol(m.Protocol, m.BaseURL),
 			ReasoningEffort: m.ReasoningEffort, MaxContext: m.MaxContext, MaxOutput: m.MaxOutput,
-			Temperature: m.Temperature, Active: m.ID != "" && m.ID == activeID,
+			Temperature: m.Temperature, Source: m.Source, Active: m.ID != "" && m.ID == activeID,
 		})
 	}
 	if len(out) == 0 && (ls.BaseURL != "" || ls.Model != "") {
@@ -201,7 +213,7 @@ func (s *Server) modelsResponse(ls settings.LLM) []modelDTO {
 			APIKey: maskKey(ls.APIKey), HasKey: ls.APIKey != "",
 			Protocol:        openai.NormalizeProtocol(ls.Protocol, ls.BaseURL),
 			ReasoningEffort: ls.ReasoningEffort, MaxContext: ls.MaxContext, MaxOutput: ls.MaxOutput,
-			Temperature: ls.Temperature, Active: true,
+			Temperature: ls.Temperature, Source: ls.Source, Active: true,
 		})
 	}
 	return out
@@ -253,6 +265,7 @@ func (s *Server) handlePutLLMSettings(w http.ResponseWriter, r *http.Request) {
 		MaxContext:      clampInt(req.MaxContext, 0, 2000000),
 		MaxOutput:       clampInt(req.MaxOutput, 0, 200000),
 		Temperature:     clampFloat(req.Temperature, 0, 2),
+		Source:          strings.TrimSpace(req.Source),
 	}
 	if isMaskedOrEmpty(next.APIKey, cur.APIKey) {
 		next.APIKey = cur.APIKey
@@ -305,6 +318,7 @@ func (s *Server) handleSaveModel(w http.ResponseWriter, r *http.Request) {
 			MaxOutput:       clampInt(req.MaxOutput, 0, 200000),
 			Temperature:     clampFloat(req.Temperature, 0, 2),
 			APIKey:          req.APIKey,
+			Source:          strings.TrimSpace(req.Source),
 		}
 		if model.ID == "" {
 			model.ID = newModelID()
@@ -330,7 +344,7 @@ func (s *Server) handleSaveModel(w http.ResponseWriter, r *http.Request) {
 			f.LLM = settings.LLM{
 				BaseURL: model.BaseURL, Model: model.Model, APIKey: model.APIKey, Protocol: model.Protocol,
 				ReasoningEffort: model.ReasoningEffort, MaxContext: model.MaxContext,
-				MaxOutput: model.MaxOutput, Temperature: model.Temperature,
+				MaxOutput: model.MaxOutput, Temperature: model.Temperature, Source: model.Source,
 			}
 		}
 	})

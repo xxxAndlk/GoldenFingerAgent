@@ -36,6 +36,7 @@
     const status = document.querySelector('#agent-status');
     const taskInput = document.querySelector('#agent-task');
     const workDirInput = document.querySelector('#agent-workdir');
+    const modelSelect = document.querySelector('#agent-model');
     const resultSection = document.querySelector('#agent-result-section');
     const resultTitle = document.querySelector('#agent-result-title');
     const resultOutput = document.querySelector('#agent-result');
@@ -46,8 +47,15 @@
     const clarifySend = document.querySelector('#agent-clarify-send');
     const clarifyStatus = document.querySelector('#agent-clarify-status');
     const a2aConfig = document.querySelector('#a2a-config');
+    const sessionList = document.querySelector('#agent-session-list');
+    const sessionStatus = document.querySelector('#session-status');
+    const sessionAgent = document.querySelector('#session-agent');
+    const sessionMessages = document.querySelector('#session-messages');
     let agents = [];
+    let sessions = [];
+    let delegateSession = null;
     let filter = 'desktop';
+    let magpieModels = [];
     let clarify = { sessionId: '', questionId: '', name: '', busy: false };
 
     function setClarifyBusy(value) {
@@ -111,11 +119,131 @@
     }
 
     function showResult(name, result) {
-      resultTitle.textContent = `${name} · ${result.state || '已返回'}`;
+      const model = result && result.model ? ` · ${result.model}` : '';
+      resultTitle.textContent = `${name}${model} · ${(result && result.state) || '已返回'}`;
       resultOutput.textContent = result.output || '任务已提交，等待执行结果。';
       resultSection.hidden = false;
       renderClarify(name, result);
       resultSection.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    function sessionTime(value) {
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return value || '';
+      return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function renderSessions() {
+      if (!sessionList) return;
+      sessionList.replaceChildren();
+      if (!sessions.length) {
+        const empty = document.createElement('li');
+        empty.className = 'skill-item';
+        empty.textContent = '没有发现可读取的会话';
+        sessionList.appendChild(empty);
+        return;
+      }
+      for (const item of sessions) {
+        const row = document.createElement('li');
+        row.className = 'skill-item session-item';
+        const head = document.createElement('div');
+        head.className = 'session-item-head';
+        const title = document.createElement('strong');
+        title.textContent = item.title || '未命名会话';
+        const kind = document.createElement('span');
+        kind.className = 'agent-kind';
+        kind.textContent = item.agent_name || item.agent_id;
+        const worker = document.createElement('span');
+        worker.className = 'agent-kind';
+        worker.textContent = item.worker ? '已登记 Worker' : '候选（未登记）';
+        worker.title = item.worker
+          ? '已由金手指登记为 WorkTask，属于 Worker'
+          : 'Agent 自己的历史会话，不是 Worker；只有用户明确添加才会登记';
+        head.append(title, kind, worker);
+        const meta = document.createElement('div');
+        meta.className = 'session-meta';
+        meta.textContent = [sessionTime(item.last_active_at), item.workspace, item.session_id].filter(Boolean).join(' · ');
+        const actions = document.createElement('div');
+        actions.className = 'session-actions';
+        const view = document.createElement('button');
+        view.type = 'button';
+        view.className = 'secondary-button';
+        view.textContent = '查看消息';
+        view.addEventListener('click', () => viewSession(item, view));
+        const enter = document.createElement('button');
+        enter.type = 'button';
+        enter.className = 'secondary-button';
+        enter.textContent = '进入会话';
+        enter.disabled = !item.available || item.kind === 'desktop' || (item.kind === 'cli' && !item.resume_command);
+        enter.title = item.kind === 'desktop'
+          ? '桌面 Agent 只能唤起窗口，请在应用内切换会话'
+          : (item.available ? (item.resume_command || '按会话 ID 进入') : '会话文件已不存在');
+        enter.addEventListener('click', () => enterSession(item, enter));
+        const use = document.createElement('button');
+        use.type = 'button';
+        use.className = 'primary-button';
+        use.textContent = delegateSession && delegateSession.session_id === item.session_id ? '已选为分派会话' : '分派到此会话';
+        use.addEventListener('click', () => {
+          delegateSession = item;
+          taskInput.placeholder = `继续「${item.title}」：写清楚这次要做什么…`;
+          sessionStatus.textContent = `已选择 ${item.agent_name} 会话「${item.title}」，填写任务后点下方 Agent 卡片的“分派”。`;
+          renderSessions();
+        });
+        actions.append(view, enter, use);
+        row.append(head, meta, actions);
+        sessionList.appendChild(row);
+      }
+    }
+
+    async function loadSessions() {
+      if (!sessionList) return;
+      const agentId = sessionAgent ? sessionAgent.value : '';
+      sessionStatus.textContent = '正在读取会话索引…';
+      try {
+        const result = await api.listAgentSessions({ agentId, limit: 30 });
+        sessions = result.sessions || [];
+        renderSessions();
+        sessionStatus.textContent = sessions.length
+          ? `共 ${sessions.length} 个候选会话；其中 ${sessions.filter(item => item.worker).length} 个已登记为 Worker`
+          : '没有发现会话；桌面 Agent 需要至少打开过一次对话。';
+      } catch (error) {
+        sessions = [];
+        renderSessions();
+        sessionStatus.textContent = `读取会话失败：${error.message}`;
+      }
+    }
+
+    async function viewSession(item, button) {
+      button.disabled = true;
+      sessionStatus.textContent = `正在读取「${item.title}」…`;
+      try {
+        const result = await api.readAgentSession(item.session_id, item.agent_id, 20);
+        const messages = result.messages || [];
+        sessionMessages.hidden = false;
+        sessionMessages.textContent = messages.length
+          ? messages.map(message => `${message.role === 'user' ? '你' : 'Agent'}：${message.text}`).join('\n\n')
+          : '这个会话最近没有可显示的用户/助手消息。';
+        sessionStatus.textContent = `${item.agent_name} · ${item.title} · ${messages.length} 条最近消息`;
+      } catch (error) {
+        sessionStatus.textContent = `读取失败：${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function enterSession(item, button) {
+      button.disabled = true;
+      sessionStatus.textContent = item.kind === 'desktop'
+        ? `正在唤起 ${item.agent_name}…`
+        : `正在用 ${item.resume_command || item.session_id} 进入会话…`;
+      try {
+        const result = await api.openAgentSession(item.session_id, item.agent_id);
+        sessionStatus.textContent = result.output || `${item.agent_name} 会话已打开`;
+      } catch (error) {
+        sessionStatus.textContent = `进入失败：${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function render() {
@@ -141,6 +269,8 @@
         if (agent.running) parts.push('正在运行');
         else if (agent.installed && !/已安装|已配置|未运行|已连接/.test(detailText)) parts.push('已安装 / 已配置');
         if (detailText) parts.push(detailText);
+        if (Array.isArray(agent.skills) && agent.skills.length) parts.push(`Skill ${agent.skills.join('、')}`);
+        if (Array.isArray(agent.mcp_servers) && agent.mcp_servers.length) parts.push(`MCP ${agent.mcp_servers.join('、')}`);
         detail.textContent = parts.join(' · ') || '无补充信息';
         body.append(name, detail);
         const actions = document.createElement('div');
@@ -182,14 +312,83 @@
       a2aConfig.hidden = filter !== 'service';
     }
 
+    // 派发模型也使用「扫描其他 Agent」的同一份去重结果，而不是只列 Magpie。
+    // 只展示有 Key 的候选；同一模型 ID 只保留一条，避免下拉框出现重复项。
+    async function loadMagpieModels() {
+      if (!modelSelect) return;
+      let models = [];
+      try {
+        if (api.getAgentModels) {
+          const result = await api.getAgentModels();
+          models = Array.isArray(result.models) ? result.models : [];
+        } else if (api.agentProviders) {
+          const result = await api.agentProviders();
+          models = (Array.isArray(result.models) ? result.models : []).map(model => ({
+            name: model.display_name || model.id,
+            model: model.id,
+            source: 'Magpie',
+            has_key: true,
+          }));
+        }
+      } catch (_) {
+        models = [];
+      }
+      const seen = new Set();
+      // 派发下拉也只看 Magpie，避免把 OhMyGame/Pi 的完整模型目录塞进来。
+      magpieModels = models.filter(model => {
+        const value = String(model.model || '').trim();
+        if (!String(model.source || '').startsWith('Magpie')) return false;
+        if (!value || model.has_key === false || seen.has(value)) return false;
+        seen.add(value);
+        return true;
+      });
+      const previous = modelSelect.value;
+      modelSelect.replaceChildren();
+      const fallback = document.createElement('option');
+      fallback.value = '';
+      fallback.textContent = '使用目标 Agent 自己的模型';
+      modelSelect.appendChild(fallback);
+      const groups = new Map();
+      for (const model of magpieModels) {
+        const source = String(model.source || '');
+        const name = source.startsWith('Magpie') ? 'Magpie'
+          : source.startsWith('OhMyGame') ? 'OhMyGame'
+          : source.startsWith('Claude Code') ? 'Claude Code'
+          : source.startsWith('Pi') ? 'Pi'
+          : (source.split(' · ')[0] || '其它');
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(model);
+      }
+      const order = ['Magpie', 'Claude Code', 'Pi', 'OhMyGame'];
+      const sortedGroups = [...groups.entries()].sort((a, b) => {
+        const ai = order.indexOf(a[0]), bi = order.indexOf(b[0]);
+        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a[0].localeCompare(b[0]);
+      });
+      for (const [groupName, groupModels] of sortedGroups) {
+        const optgroup = document.createElement('optgroup');
+        optgroup.label = `${groupName}（${groupModels.length}）`;
+        for (const model of groupModels) {
+          const option = document.createElement('option');
+          option.value = model.model;
+          const source = model.source ? ` · ${model.source}` : '';
+          option.textContent = `${model.name || model.model}${source}`;
+          optgroup.appendChild(option);
+        }
+        modelSelect.appendChild(optgroup);
+      }
+      if ([...modelSelect.options].some(item => item.value === previous)) modelSelect.value = previous;
+    }
+
     async function refresh(force = false) {
       status.textContent = force
         ? '正在重新扫描 A2A、本机命令、桌面软件和 BMA…'
         : '正在读取已保存的 Agent 配置…';
       try {
         const result = await api.listAgents(force);
-        agents = (result.agents || []).filter(agent => agent.id !== 'ccswitch');
+        agents = (result.agents || []).filter(agent => agent.id !== 'magpie');
         render();
+        await loadSessions();
+        await loadMagpieModels();
       } catch (error) {
         status.textContent = `读取失败：${error.message}`;
       }
@@ -221,7 +420,10 @@
       button.disabled = true;
       status.textContent = `正在交给 ${agent.name} 执行…`;
       try {
-        const result = await api.delegateAgent(agent.id, task, workDirInput.value.trim());
+        const sessionId = delegateSession && delegateSession.agent_id === agent.id
+          ? delegateSession.session_id : '';
+        const model = modelSelect ? modelSelect.value : '';
+        const result = await api.delegateAgent(agent.id, task, workDirInput.value.trim(), sessionId, model);
         status.textContent = `${agent.name}：${result.state || '已返回'}，结果已同步到主对话`;
         showResult(agent.name, result);
       } catch (error) {
@@ -268,14 +470,21 @@
         filter = tab.dataset.filter;
         for (const item of document.querySelectorAll('[data-filter]')) item.classList.toggle('active', item === tab);
         render();
+        if (sessionAgent) {
+          sessionAgent.value = filter === 'desktop' ? 'ohmygame' : (filter === 'cli' ? 'pi' : '');
+          loadSessions();
+        }
       });
     }
     document.querySelector('#agents-refresh').addEventListener('click', () => refresh(true));
     document.querySelector('#workdir-choose').addEventListener('click', chooseDirectory);
+    if (sessionAgent) sessionAgent.addEventListener('change', loadSessions);
+    const sessionsRefresh = document.querySelector('#sessions-refresh');
+    if (sessionsRefresh) sessionsRefresh.addEventListener('click', loadSessions);
     document.querySelector('#ccswitch-open').addEventListener('click', () => api.openWindow('ccswitch'));
     document.querySelector('#a2a-add').addEventListener('click', register);
     refresh();
-    return { refresh, canDelegate, canOpen, agents: () => agents };
+    return { refresh, canDelegate, canOpen, agents: () => agents, loadSessions, sessions: () => sessions };
   }
 
   if (typeof window !== 'undefined' && window.desktopAssistant && document.querySelector('#agent-list')) {

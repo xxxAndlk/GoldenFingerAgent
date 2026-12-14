@@ -28,9 +28,11 @@ const (
 const AgentIDSuperAgent = "superagent"
 
 type AgentJob struct {
-	ID              string          `json:"id"`
-	OwnerUserID     string          `json:"owner_user_id"`
-	AgentID         string          `json:"agent_id"`
+	ID          string `json:"id"`
+	OwnerUserID string `json:"owner_user_id"`
+	AgentID     string `json:"agent_id"`
+	// Model 是本次执行指定的模型（Magpie provider/model 或 Agent 原生模型名）；为空表示沿用 Agent 配置。
+	Model           string          `json:"model,omitempty"`
 	Task            string          `json:"task"`
 	WorkDir         string          `json:"work_dir"`
 	Status          string          `json:"status"`
@@ -95,11 +97,11 @@ func (r *AgentJobRepo) Create(ctx context.Context, job *AgentJob) error {
 		job.JobRole = AgentJobRolePrimary
 	}
 	_, err := r.q.ExecContext(ctx, `INSERT INTO agent_job
-		(id, owner_user_id, agent_id, task, work_dir, status, idempotency_key, attempt,
+		(id, owner_user_id, agent_id, model, task, work_dir, status, idempotency_key, attempt,
 		 thread_id, session_id, parent_trigger_id, profile, priority, result_summary,
 		 waiting_kind, waiting_payload_json, version, work_task_id, job_role, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		job.ID, job.OwnerUserID, job.AgentID, job.Task, job.WorkDir, job.Status, job.IdempotencyKey,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.ID, job.OwnerUserID, job.AgentID, job.Model, job.Task, job.WorkDir, job.Status, job.IdempotencyKey,
 		job.ThreadID, job.SessionID, job.ParentTriggerID, job.Profile, job.Priority, job.ResultSummary,
 		job.WaitingKind, string(job.WaitingPayload), job.Version, job.WorkTaskID, job.JobRole,
 		job.CreatedAt, job.UpdatedAt)
@@ -119,7 +121,7 @@ func scanAgentJob(row interface{ Scan(...any) error }) (*AgentJob, error) {
 	var job AgentJob
 	var started, finished, heartbeat sql.NullTime
 	var waitingPayload []byte
-	err := row.Scan(&job.ID, &job.OwnerUserID, &job.AgentID, &job.Task, &job.WorkDir, &job.Status,
+	err := row.Scan(&job.ID, &job.OwnerUserID, &job.AgentID, &job.Model, &job.Task, &job.WorkDir, &job.Status,
 		&job.IdempotencyKey, &job.ExternalTaskID, &job.Output, &job.Error, &job.Attempt,
 		&job.ThreadID, &job.SessionID, &job.ParentTriggerID, &job.Profile, &job.Priority,
 		&job.ResultSummary, &job.WaitingKind, &waitingPayload, &job.Version,
@@ -140,7 +142,7 @@ func timePointer(value sql.NullTime) *time.Time {
 	return &t
 }
 
-const agentJobColumns = `id, owner_user_id, agent_id, task, work_dir, status, idempotency_key,
+const agentJobColumns = `id, owner_user_id, agent_id, model, task, work_dir, status, idempotency_key,
 	external_task_id, output, error, attempt, thread_id, session_id, parent_trigger_id, profile,
 	priority, result_summary, waiting_kind, waiting_payload_json, version,
 	work_task_id, job_role, created_at, updated_at, started_at, finished_at, heartbeat_at`
@@ -338,6 +340,14 @@ func (r *AgentJobRepo) MarkRunning(ctx context.Context, id string, at time.Time)
 	}
 	count, err := result.RowsAffected()
 	return count == 1, err
+}
+
+// SetSession 在 Worker 执行前把预创建的会话绑定到执行段。
+// 先绑定再执行，Router 与工作台在运行中就能看到并复用同一个会话。
+func (r *AgentJobRepo) SetSession(ctx context.Context, ownerID, id, sessionID string, at time.Time) error {
+	_, err := r.q.ExecContext(ctx, `UPDATE agent_job SET session_id = ?, updated_at = ?
+		WHERE owner_user_id = ? AND id = ?`, sessionID, at, ownerID, id)
+	return err
 }
 
 func (r *AgentJobRepo) Heartbeat(ctx context.Context, id string, at time.Time) error {

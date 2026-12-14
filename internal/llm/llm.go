@@ -8,6 +8,11 @@ import (
 	"encoding/json"
 )
 
+const (
+	// ProtocolAnthropicMessages 是 Anthropic Messages API 的协议标识。
+	ProtocolAnthropicMessages = "anthropic_messages"
+)
+
 type Role string
 
 const (

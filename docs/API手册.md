@@ -235,9 +235,11 @@ WorkTask 跨多条消息、多个执行段和多个渠道保存目标、实时�
 
 **插话语义**：`POST /messages` 返回 `202 + inbox_id + delivery`。运行中的 Job 不保证立即注入，而是在下一个模型请求前由 `StepController` 事务性消费（写 Worker 会话用户消息 + 标记 consumed）；进程崩溃不会重复消费或丢消息。外部 CLI 不支持运行中输入时，消息保持 queued，下一段执行生效。
 
-**工具权限**：`read` 只能调用只读工具；`internal` 允许本机准备和授权工作目录内写入；`external` 允许外部草稿。`bash`、`delegate_agent`、`switch_claude_provider` 和未知工具按敏感能力处理，必须有覆盖工具名、资源范围和内容 hash 的有效 Grant。授权过期、撤销、次数耗尽、内容变化或设备撤销都会拒绝执行，并记录 `tool_invocation(status=denied)`。
+**工具权限**：`read` 只能调用只读工具；`internal` 允许本机准备和授权工作目录内写入；`external` 允许外部草稿。`bash`、`delegate_agent`、`configure_agent_model` 和未知工具按敏感能力处理，必须有覆盖工具名、资源范围和内容 hash 的有效 Grant。授权过期、撤销、次数耗尽、内容变化或设备撤销都会拒绝执行，并记录 `tool_invocation(status=denied)`。
 
 ### 4. 路由与 Worker
+
+**术语**：Agent 是软件/CLI；Worker 是某个 Agent 的一条具体持久会话（`agent_id + session_id`，绑定 `work_task_id`），不是 Agent 本身。
 
 `POST /api/superagent/route?mode=deterministic|llm&limit=20` 手动路由一批 `queued` Trigger。响应 `{"results":[{"trigger_id":"...","action":"notify","status":"routed"}]}`。`mode=llm` 失败时自动回退确定性 Router。
 
@@ -436,7 +438,18 @@ WorkTask 跨多条消息、多个执行段和多个渠道保存目标、实时�
 | GET /api/me | 当前用户与时区 |
 | POST /api/me/consent | 授予/撤销同意 |
 | GET /api/settings/llm | 取 LLM 设置（mask key） |
-| PUT /api/settings/llm | 更新 LLM 设置 |
+| PUT /api/settings/llm | 更新 LLM 设置；`protocol` 支持 `responses` / `chat_completions` / `anthropic_messages` |
+| GET /api/settings/agent-models | 只读汇总其它 Agent 的模型（Claude Code / Pi / Magpie / 环境变量），Key 只返回掩码并带 `source` |
+| POST /api/settings/agent-models/{id}/use | 使用指定来源的原始 Key 创建/激活模型方案，并记录 `source` |
+| GET /api/agents/providers | 读取 Magpie 网关状态、已启用模型、额度和用量；不返回供应商密钥 |
+| POST /api/agents/switch | `{"agent_id":"claude","model":"provider/model","confirmed":true}`，调用 Magpie CLI 写入目标 Agent 配置 |
+| POST /api/agents/delegate | 同步派发；可选 `model`，CLI 按 `--model`/`-m` 使用指定模型 |
+| POST /api/jobs | 异步派发；可选 `model`，写入 `agent_job.model` 并在执行时传给 CLI |
+| GET /api/agents/share | 共享 Skill/MCP 脱敏目录（按名称+内容去重，MCP 只给 env/header 键名） |
+| POST /api/agents/share/refresh | 重新扫描本机 Agent 的 Skill/MCP 配置 |
+| GET /api/agents/sessions?agent_id=&workspace=&limit= | 读取 OhMyGame / Pi / Claude Code / Codex 的候选会话；`worker=false` 只是 Agent 历史，只有绑定 WorkTask 的才是 Worker（`worker=true`） |
+| GET /api/agents/sessions/{id}/messages?agent_id=&limit= | 读取会话最近消息（只读文件尾，默认 20，最大 50） |
+| POST /api/agents/sessions/{id}/open?agent_id= | 进入会话：CLI 带 session_id 恢复，桌面 Agent 唤起窗口 |
 | POST /api/voice/transcribe | 语音转文字 |
 | POST /api/voice/speak | 文字转语音 |
 | GET /ws/device | 设备 WebSocket |

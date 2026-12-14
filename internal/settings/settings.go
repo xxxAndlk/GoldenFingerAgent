@@ -26,6 +26,8 @@ type LLM struct {
 	MaxContext      int     `json:"max_context,omitempty"`      // 上下文窗口 token 上限
 	MaxOutput       int     `json:"max_output,omitempty"`       // 单次回复 token 上限
 	Temperature     float64 `json:"temperature,omitempty"`
+	// Source 记录这条配置来自哪个 Agent/配置文件（例如 "Claude Code · ~/.claude/settings.json"）。
+	Source string `json:"source,omitempty"`
 }
 
 // Model 是一套可保存并切换的模型方案。
@@ -40,6 +42,8 @@ type Model struct {
 	MaxContext      int     `json:"max_context,omitempty"`
 	MaxOutput       int     `json:"max_output,omitempty"`
 	Temperature     float64 `json:"temperature,omitempty"`
+	// Source 记录模型方案的来源；手动新增时为空。
+	Source string `json:"source,omitempty"`
 }
 
 // Search 保存联网检索的独立凭据（与对话模型分开，便于单独计价/限流）。

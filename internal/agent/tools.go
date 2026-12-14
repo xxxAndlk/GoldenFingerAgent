@@ -178,23 +178,22 @@ func classifyToolName(name string) (RiskLevel, bool) {
 	switch name {
 	case "get_datetime", "list_tasks", "search_memory", "query_person", "list_intents",
 		"get_weather", "read", "web_search", "web_fetch", "screen_observe",
-		"list_agents", "refresh_agents", "agent_provider_usage", "list_skills",
+		"list_agents", "refresh_agents", "list_shared_resources", "list_agent_sessions",
+		"read_agent_session", "list_work_tasks", "list_agent_models", "agent_provider_usage", "list_skills",
 		"load_skill", "list_agent_tasks", "get_agent_task", "get_connector_health",
 		"list_wechat_chats", "read_wechat_messages", "search_wechat_messages", "list_collection_channels":
 		return RiskRead, false
-	case "create_task", "set_alarm", "save_note", "save_fact", "update_task",
+	case "create_task", "register_work_task", "set_alarm", "save_note", "save_fact", "update_task",
 		"create_intent", "cancel_intent", "wait", "tap", "input_text", "swipe",
-		"back", "open_app", "open_agent", "cancel_agent_task", "create_artifact":
+		"back", "open_app", "open_agent", "open_agent_session", "cancel_agent_task", "create_artifact":
 		return RiskPrepare, false
 	case "write":
 		return RiskPrepare, false
 	case "create_file_artifact", "deliver_artifact":
 		// 读取任意本地文件 / 跨端交付都需要任务授权。
 		return RiskPrepare, true
-	case "bash", "delegate_agent", "download_agent_artifact", "configure_collection_channel":
+	case "bash", "delegate_agent", "download_agent_artifact", "configure_collection_channel", "configure_agent_model", "start_work_task":
 		return RiskSensitive, true
-	case "switch_claude_provider":
-		return RiskExternalWrite, true
 	default:
 		// 未知工具在 WorkTask 中按敏感能力处理，必须显式授权；普通聊天不受影响。
 		return RiskSensitive, true

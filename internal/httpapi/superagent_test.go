@@ -186,6 +186,18 @@ func TestSuperAgentRouteEndpointDeterministic(t *testing.T) {
 	}
 }
 
+func TestSuperAgentWorkerSessionsEndpoint(t *testing.T) {
+	srv, _ := newTestServer(t)
+	h := srv.Handler()
+	workers := getJSON(t, h, "/api/superagent/workers")
+	if workers.Code != http.StatusOK {
+		t.Fatalf("workers status=%d body=%s", workers.Code, workers.Body)
+	}
+	if items := decodeMap(t, workers)["workers"].([]any); len(items) != 0 {
+		t.Fatalf("workers=%s", workers.Body)
+	}
+}
+
 func TestSuperAgentActionOutboxVersionConflict(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()
@@ -315,7 +327,7 @@ func TestSuperAgentRequiresService(t *testing.T) {
 	srv, _ := newTestServer(t)
 	srv.SuperAgent = nil
 	h := srv.Handler()
-	for _, path := range []string{"/api/triggers", "/api/threads", "/api/worker-tasks", "/api/action-outbox", "/api/events", "/api/superagent/health"} {
+	for _, path := range []string{"/api/triggers", "/api/threads", "/api/worker-tasks", "/api/action-outbox", "/api/events", "/api/superagent/health", "/api/superagent/workers"} {
 		req := httptest.NewRequest(http.MethodGet, path, bytes.NewReader(nil))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

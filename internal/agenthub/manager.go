@@ -13,6 +13,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goldenfinger/agent/internal/agentsessions"
+	"goldenfinger/agent/internal/agentshare"
+	"goldenfinger/agent/internal/magpie"
+	"goldenfinger/agent/internal/worktask"
 )
 
 type Agent struct {
@@ -30,6 +35,9 @@ type Agent struct {
 	ProtocolVersion string `json:"protocol_version,omitempty"`
 	// Weight 是未被显式指定目标时的派发优先级（越大越优先）。
 	Weight int `json:"weight"`
+	// Skills/MCPServers 是从本机其它 Agent 配置里发现、去重后的共享工具摘要。
+	Skills     []string `json:"skills,omitempty"`
+	MCPServers []string `json:"mcp_servers,omitempty"`
 }
 
 type Process struct {
@@ -56,7 +64,12 @@ type Invocation struct {
 	Kind    string `json:"kind"`
 	Output  string `json:"output"`
 	TaskID  string `json:"task_id,omitempty"`
-	State   string `json:"state,omitempty"`
+	// SessionID 是目标 Agent 的原生会话 ID（Pi/Claude/OhMyGame），
+	// 与 TaskID 分开是为了不把 A2A task 与 Agent session 混为一谈。
+	SessionID string `json:"session_id,omitempty"`
+	// Model 是本次派发实际指定的模型（Magpie provider/model 或 Agent 原生模型名）；为空表示沿用 Agent 配置。
+	Model string `json:"model,omitempty"`
+	State string `json:"state,omitempty"`
 	// Question/QuestionID/Options 仅在目标 Agent 等待用户输入时返回（BMA awaiting_clarify），
 	// 让调度界面可以就地答复，而不是把整次派发耗到超时。
 	Question   string             `json:"question,omitempty"`
@@ -101,7 +114,14 @@ type Manager struct {
 	FindDesktop func(context.Context, catalogEntry) string
 	OpenDesktop func(context.Context, Agent) (Invocation, error)
 	OpenCLI     func(context.Context, Agent, string) (Invocation, error)
-	CCSwitch    *CCSwitch
+	// Magpie 是本机统一模型网关；nil 时只保留各 Agent 自己的配置。
+	Magpie *magpie.Client
+	// Shared 是 Skill/MCP 共享注册表；nil 时只做普通分派。
+	Shared *agentshare.Registry
+	// Sessions 读取并记住其它 Agent 的原生会话；nil 时不能按 session_id 续做。
+	Sessions *agentsessions.Service
+	// Tasks 用于把外部 Agent 会话登记成 WorkTask；nil 时 register_work_task 不可用。
+	Tasks *worktask.Service
 
 	// Agent 扫描较重（进程、PATH、CLI 版本探测）。列表/调用默认读缓存，
 	// 只有“重新扫描”或发现目标不存在时才刷新。
@@ -115,20 +135,23 @@ type catalogEntry struct {
 	id, name, kind, command, description string
 	processNames                         []string
 	args                                 []string
+	paths                                []string
 	output                               string
 }
 
 var catalog = []catalogEntry{
 	{id: "claude-code", name: "Claude Code", kind: "cli", command: "claude", processNames: []string{"claude"}, args: []string{"--print", "--output-format", "json"}, output: "json", description: "编程主力：用 claude --print 非交互改代码、跑测试、处理仓库任务"},
 	{id: "pi", name: "Pi", kind: "cli", command: "pi", processNames: []string{"pi"}, args: []string{"--print"}, description: "编程主力：用 pi --print 非交互改代码、跑测试、处理仓库任务"},
+	{id: "codex", name: "Codex", kind: "cli", command: "codex", processNames: []string{"codex"}, args: []string{"exec"}, description: "OpenAI Codex 编程 Agent：非交互执行仓库任务"},
+	{id: "ohmygame", name: "OhMyGame", kind: "desktop", command: "ohmygame", processNames: []string{"OhMyGame", "ohmygame"}, paths: []string{`D:\WebApp\OhMyGame\OhMyGame.exe`, `%LOCALAPPDATA%\Programs\OhMyGame\OhMyGame.exe`, `%APPDATA%\ohmygame\OhMyGame.exe`}, description: "创意/游戏制作桌面 Agent；通过 ohmygame-studio MCP 提供图像、视频、3D、画布与游戏工具"},
 	{id: "chatgpt", name: "ChatGPT", kind: "desktop", processNames: []string{"ChatGPT"}, description: "桌面 Agent，可启动、唤起并通过本机窗口提交任务"},
-	{id: "hermes", name: "Hermes", kind: "cli", command: "hermes", processNames: []string{"hermes"}, args: []string{"-p"}, description: "Hermes Agent 与 CC Switch 供应商配置"},
+	{id: "hermes", name: "Hermes", kind: "cli", command: "hermes", processNames: []string{"hermes"}, args: []string{"-p"}, description: "Hermes Agent 命令行"},
 	{id: "deepseek-harness", name: "DeepSeek Harness", kind: "desktop", command: "deepseek", processNames: []string{"DeepSeekHarness", "DeepSeek Harness", "deepseek-harness"}, description: "DeepSeek Harness 命令行或桌面 Agent"},
 	{id: "kimi-code", name: "Kimi Code", kind: "cli", command: "kimi", processNames: []string{"KimiCode", "kimi-code"}, args: []string{"-p"}, description: "Kimi Code 编程 Agent"},
 	{id: "kimiwork", name: "KimiWork", kind: "desktop", processNames: []string{"Kimi"}, description: "KimiWork 桌面 Agent，可启动、唤起并通过本机窗口提交任务"},
 	{id: "workbuddy", name: "WorkBuddy", kind: "desktop", processNames: []string{"WorkBuddy"}, description: "WorkBuddy 桌面 Agent，可启动、唤起并通过本机窗口提交任务"},
 	{id: "qoder", name: "Qoder", kind: "desktop", command: "qoder", processNames: []string{"Qoder", "Qoder Launcher"}, description: "Qoder 桌面编程 Agent，可启动、唤起并分派任务"},
-	{id: "ccswitch", name: "CC Switch", kind: "ccswitch", command: "ccswitch", processNames: []string{"CC Switch", "cc-switch", "ccswitch"}, description: "读取供应商、用量和额度；Claude Code 支持安全切换"},
+	{id: "magpie", name: "Magpie", kind: "gateway", command: "magpie", processNames: []string{"magpie", "magpie-windows-amd64"}, paths: []string{`D:\app\Magpie\magpie-windows-amd64.exe`, `%LOCALAPPDATA%\Programs\Magpie\magpie-windows-amd64.exe`}, description: "本机统一模型网关：统一管理各家订阅/API Key 模型，并把选定模型写进各 Agent"},
 	{id: "bma", name: "BMA", kind: "bma", command: "bma-server", processNames: []string{"bma-server"}, description: "日常助理与真机桌面操控（打开/点击/输入/截图）；编程任务优先交给 Claude Code/Pi"},
 }
 
@@ -158,7 +181,7 @@ func New(workspace, configPath string) *Manager {
 		BMAPath: bmaPath, BMAToken: bmaToken, BMALaunch: launchDetachedProcess,
 		HTTP: &http.Client{Timeout: 120 * time.Second}, LookPath: lookCLIPath, ProbeCLI: probeCLI,
 		Processes: systemProcesses, FindDesktop: findDesktopExecutable, OpenDesktop: openDesktop, OpenCLI: openCLI,
-		CCSwitch: NewCCSwitch(filepath.Join(home, ".cc-switch", "cc-switch.db"), home),
+		Magpie: magpie.New(home),
 	}
 }
 
@@ -379,9 +402,13 @@ func (m *Manager) scan(ctx context.Context) []Agent {
 			}
 			break
 		}
-		if entry.kind == "desktop" && agent.Executable == "" && m.FindDesktop != nil {
-			if path := m.FindDesktop(ctx, entry); path != "" {
+		if entry.kind == "desktop" && agent.Executable == "" {
+			if path := firstExistingPath(entry.paths); path != "" {
 				agent.Installed, agent.Executable = true, path
+			} else if m.FindDesktop != nil {
+				if path := m.FindDesktop(ctx, entry); path != "" {
+					agent.Installed, agent.Executable = true, path
+				}
 			}
 		}
 		switch entry.kind {
@@ -422,10 +449,19 @@ func (m *Manager) scan(ctx context.Context) []Agent {
 			agent = m.discoverBMA(ctx, agent)
 			// BMA 是本机专属 Agent：默认派发优先级最高。
 			agent.Weight = 100
-		case "ccswitch":
-			if m.CCSwitch != nil && fileExists(m.CCSwitch.DBPath) {
-				agent.Installed = true
-				agent.Capabilities = append(agent.Capabilities, "providers", "quota", "switch_claude")
+		case "gateway":
+			if m.Magpie != nil {
+				status := m.Magpie.Status(ctx)
+				if status.Available {
+					agent.Installed, agent.Running = true, true
+					agent.Capabilities = append(agent.Capabilities, "providers", "quota", "models", "configure_agent")
+					agent.Detail = "Magpie 网关 " + status.BaseURL + "（" + status.Version + "），可统一选择模型并写入各 Agent"
+				} else if status.CLI != "" {
+					agent.Installed = true
+					agent.Detail = "Magpie 已安装，但网关未运行；启动 Magpie 后可用"
+				} else {
+					agent.Detail = "未找到 Magpie 网关或命令行入口"
+				}
 			}
 		}
 		agents = append(agents, agent)
@@ -439,6 +475,7 @@ func (m *Manager) scan(ctx context.Context) []Agent {
 	if endpointErr != nil {
 		agents = append(agents, Agent{ID: "config-error", Name: "Agent 配置", Kind: "error", Description: endpointErr.Error()})
 	}
+	m.attachSharedTools(&agents)
 	sort.SliceStable(agents, func(i, j int) bool {
 		if agents[i].Running != agents[j].Running {
 			return agents[i].Running
@@ -470,6 +507,11 @@ func (m *Manager) Delegate(ctx context.Context, agentID, task string) (Invocatio
 // DelegateAuto 在调用方没有指定 agent_id 时，按权重挑选可派发的 Agent。
 // BMA 权重最高；同权重时按扫描顺序（稳定），并跳过不可派发的目标。
 func (m *Manager) DelegateAuto(ctx context.Context, task, workDir string) (Invocation, error) {
+	return m.DelegateAutoWithShare(ctx, task, workDir, agentshare.Selection{})
+}
+
+// DelegateAutoWithShare 在自动选目标时保留显式选择的共享资源。
+func (m *Manager) DelegateAutoWithShare(ctx context.Context, task, workDir string, selection agentshare.Selection) (Invocation, error) {
 	pick := func(agents []Agent) (Agent, bool) {
 		best := Agent{}
 		found := false
@@ -494,7 +536,7 @@ func (m *Manager) DelegateAuto(ctx context.Context, task, workDir string) (Invoc
 	if !found {
 		return Invocation{}, fmt.Errorf("没有可派发的 Agent（请先确认 BMA 等目标已安装并在运行）")
 	}
-	return m.DelegateAt(ctx, best.ID, task, workDir)
+	return m.DelegateAtWithShare(ctx, best.ID, task, workDir, selection)
 }
 
 func hasCapability(a Agent, name string) bool {
@@ -530,6 +572,25 @@ func taskWithWorkDir(task, workDir string) string {
 }
 
 func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDir string) (Invocation, error) {
+	return m.DelegateAtWithShare(ctx, agentID, task, requestedWorkDir, agentshare.Selection{})
+}
+
+// DelegateAtWithShare 允许调用方显式选择共享 Skill/MCP。
+// 未显式选择时，只对 Pi/Claude Code 自动挑选与任务相关的 Skill；MCP 必须显式指定。
+func (m *Manager) DelegateAtWithShare(ctx context.Context, agentID, task, requestedWorkDir string, selection agentshare.Selection) (Invocation, error) {
+	return m.DelegateAtWithSession(ctx, agentID, task, requestedWorkDir, "", selection)
+}
+
+// DelegateAtWithSession 在 DelegateAtWithShare 基础上指定外部 Agent 原生会话。
+// CLI Agent 会补 --session-id/--resume；桌面 Agent 会把会话上下文写进任务并
+// 尽量使用会话所属项目作为工作目录。
+func (m *Manager) DelegateAtWithSession(ctx context.Context, agentID, task, requestedWorkDir, sessionID string, selection agentshare.Selection) (Invocation, error) {
+	return m.DelegateAtWithSessionModel(ctx, agentID, task, requestedWorkDir, sessionID, "", selection)
+}
+
+// DelegateAtWithSessionModel 在指定外部 Agent 会话的基础上，再指定本次使用的模型。
+// 模型只对支持 --model/-m 的 CLI 生效；桌面 Agent 仍使用自己配置里的模型。
+func (m *Manager) DelegateAtWithSessionModel(ctx context.Context, agentID, task, requestedWorkDir, sessionID, model string, selection agentshare.Selection) (Invocation, error) {
 	task = strings.TrimSpace(task)
 	if task == "" {
 		return Invocation{}, errors.New("任务不能为空")
@@ -537,7 +598,27 @@ func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDi
 	if len(task) > 12000 {
 		return Invocation{}, errors.New("任务不能超过 12000 字符")
 	}
+	sessionID = strings.TrimSpace(sessionID)
+	var session *agentsessions.Session
+	if sessionID != "" && m.Sessions != nil {
+		if found, findErr := m.Sessions.Get(ctx, "", agentID, sessionID); findErr == nil {
+			session = found
+			if strings.TrimSpace(agentID) == "" {
+				agentID = found.AgentID
+			}
+			if strings.TrimSpace(requestedWorkDir) == "" {
+				requestedWorkDir = agentsessions.WorkspaceOf(found)
+			}
+		}
+	}
+	if session != nil && session.Kind == "desktop" {
+		task = desktopSessionTask(task, session)
+	}
 	workDir, err := m.resolveWorkDir(requestedWorkDir)
+	if err != nil {
+		return Invocation{}, err
+	}
+	selection, err = m.resolveShare(agentID, task, selection)
 	if err != nil {
 		return Invocation{}, err
 	}
@@ -553,7 +634,7 @@ func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDi
 		if !agent.Running {
 			return Invocation{}, fmt.Errorf("%s 的 A2A 服务不可用：%s", agent.Name, agent.Detail)
 		}
-		return m.invokeA2A(ctx, agent, taskWithWorkDir(task, workDir))
+		return m.invokeA2A(ctx, agent, taskWithWorkDir(m.taskWithShare(task, selection), workDir))
 	}
 	// BMA 是已保存的原生端点：直接调用，不再为一次分派重扫全部 Agent。
 	if agentID == "bma" {
@@ -565,7 +646,7 @@ func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDi
 			ID: "bma", Name: "BMA", Kind: "bma", Installed: true,
 			Endpoint: base + "/api", Capabilities: []string{"delegate"},
 		}
-		inv, err := m.invokeBMA(ctx, agent, task, workDir)
+		inv, err := m.invokeBMA(ctx, agent, m.taskWithShare(task, selection), workDir)
 		if err != nil {
 			return inv, err
 		}
@@ -579,7 +660,7 @@ func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDi
 				continue
 			}
 			if agent.Kind == "a2a" {
-				inv, err := m.invokeA2A(ctx, agent, taskWithWorkDir(task, workDir))
+				inv, err := m.invokeA2A(ctx, agent, taskWithWorkDir(m.taskWithShare(task, selection), workDir))
 				return inv, err, true
 			}
 			for _, entry := range catalog {
@@ -587,11 +668,11 @@ func (m *Manager) DelegateAt(ctx context.Context, agentID, task, requestedWorkDi
 					continue
 				}
 				if entry.kind == "cli" && agent.Executable != "" {
-					inv, err := m.invokeCLI(ctx, agent, entry, task, workDir)
+					inv, err := m.invokeCLIWithShare(ctx, agent, entry, task, workDir, sessionID, model, selection)
 					return inv, err, true
 				}
 				if entry.kind == "desktop" && agent.Running {
-					inv, err := m.invokeDesktop(ctx, agent, taskWithWorkDir(task, workDir))
+					inv, err := m.invokeDesktop(ctx, agent, taskWithWorkDir(m.taskWithShare(task, selection), workDir))
 					return inv, err, true
 				}
 			}
@@ -645,6 +726,66 @@ func (m *Manager) Open(ctx context.Context, agentID string) (Invocation, error) 
 	return Invocation{}, errors.New("未找到可启动的 Agent；请确认桌面软件或独立 CLI 已安装")
 }
 
+// OpenSession 打开/唤起目标 Agent 的已有会话。
+// CLI 会直接带上 resume 参数进入；桌面 Agent 只能先唤起窗口，并告知会话标题。
+func (m *Manager) OpenSession(ctx context.Context, agentID, sessionID string) (Invocation, error) {
+	if m.Sessions == nil {
+		return Invocation{}, errors.New("会话索引未启用")
+	}
+	session, err := m.Sessions.Get(ctx, "", agentID, sessionID)
+	if err != nil {
+		return Invocation{}, err
+	}
+	if strings.TrimSpace(agentID) == "" {
+		agentID = session.AgentID
+	}
+	if !agentsessions.Available(session) {
+		return Invocation{}, errors.New("会话文件已不存在，只有本地记忆")
+	}
+	find := func(agents []Agent) (Agent, bool) {
+		for _, agent := range agents {
+			if agent.ID == agentID {
+				return agent, true
+			}
+		}
+		return Agent{}, false
+	}
+	agent, ok := find(m.Scan(ctx))
+	if !ok || agent.Executable == "" {
+		agent, ok = find(m.Refresh(ctx))
+	}
+	if !ok || agent.Executable == "" {
+		return Invocation{}, errors.New("未找到该 Agent 的可执行入口")
+	}
+	workDir := agentsessions.WorkspaceOf(session)
+	if workDir == "" {
+		workDir, _ = m.resolveWorkDir("")
+	}
+	if session.Kind == agentsessions.KindCLI {
+		args := agentsessions.ResumeArgs(session.AgentID, session.SessionID)
+		if len(args) == 0 {
+			return Invocation{}, errors.New("该 CLI 不支持按会话 ID 恢复")
+		}
+		inv, err := openCLIWithArgs(ctx, agent, workDir, args)
+		if err != nil {
+			return inv, err
+		}
+		inv.SessionID = session.SessionID
+		inv.Output = "已在项目目录进入 " + session.AgentName + " 会话「" + session.Title + "」"
+		return inv, nil
+	}
+	if m.OpenDesktop == nil {
+		return Invocation{}, errors.New("当前系统不支持桌面启动")
+	}
+	inv, err := m.OpenDesktop(ctx, agent)
+	if err != nil {
+		return inv, err
+	}
+	inv.SessionID = session.SessionID
+	inv.Output = "已唤起 " + session.AgentName + "；会话「" + session.Title + "」需要在该应用中切换"
+	return inv, nil
+}
+
 func cliCommandArgs(entry catalogEntry, task string) []string {
 	return append(append([]string(nil), entry.args...), task)
 }
@@ -660,6 +801,7 @@ func parseCLIOutput(agent Agent, raw string, format string) Invocation {
 		if err := json.Unmarshal([]byte(raw), &payload); err == nil {
 			result.Output = strings.TrimSpace(payload.Result)
 			result.TaskID = payload.SessionID
+			result.SessionID = payload.SessionID
 			if payload.IsError {
 				result.State = "error"
 			}
@@ -669,6 +811,20 @@ func parseCLIOutput(agent Agent, raw string, format string) Invocation {
 		result.Output = result.Output[:50000] + "…"
 	}
 	return result
+}
+
+func desktopSessionTask(task string, session *agentsessions.Session) string {
+	if session == nil {
+		return task
+	}
+	context := "继续 " + session.AgentName + " 会话「" + session.Title + "」"
+	if session.SessionID != "" {
+		context += "（session_id: " + session.SessionID + "）"
+	}
+	if session.Workspace != "" {
+		context += "，项目：" + session.Workspace
+	}
+	return context + "。如果当前窗口不在这个会话，请先切换到该会话，再执行下面的任务。" + "\n\n" + task
 }
 
 func (m *Manager) invokeCLI(ctx context.Context, agent Agent, entry catalogEntry, task, workDir string) (Invocation, error) {

@@ -62,6 +62,15 @@ class AssistantApi {
     return this.request('/api/settings', { method: 'GET' });
   }
 
+  // 其它 Agent 已配置好的模型（Claude Code / Pi / Magpie / 环境变量），密钥只返回掩码。
+  getAgentModels() {
+    return this.request('/api/settings/agent-models', { method: 'GET' });
+  }
+
+  useAgentModel(id) {
+    return this.request(`/api/settings/agent-models/${encodeURIComponent(id)}/use`, { method: 'POST' });
+  }
+
   saveModel(model) {
     return this.request('/api/settings/models', {
       method: 'POST',
@@ -76,6 +85,7 @@ class AssistantApi {
         max_context: Number(model.max_context) || 0,
         max_output: Number(model.max_output) || 0,
         temperature: Number(model.temperature) || 0,
+        source: model.source || '',
         active: Boolean(model.active),
       }),
     });
@@ -140,6 +150,7 @@ class AssistantApi {
         max_context: Number(settings.max_context) || 0,
         max_output: Number(settings.max_output) || 0,
         temperature: Number(settings.temperature) || 0,
+        source: settings.source || '',
       }),
     });
   }
@@ -548,12 +559,32 @@ class AssistantApi {
     });
   }
 
-  delegateAgent(agentId, task, workDir = '') {
+  delegateAgent(agentId, task, workDir = '', sessionId = '', model = '') {
     return this.request('/api/agents/delegate', {
       method: 'POST',
-      body: JSON.stringify({ agent_id: agentId, task, work_dir: workDir }),
+      body: JSON.stringify({ agent_id: agentId, task, work_dir: workDir, session_id: sessionId, model }),
       signal: AbortSignal.timeout(30 * 60_000),
     });
+  }
+
+  listAgentSessions({ agentId = '', workspace = '', limit = 30 } = {}) {
+    const query = new URLSearchParams();
+    if (agentId) query.set('agent_id', agentId);
+    if (workspace) query.set('workspace', workspace);
+    if (limit) query.set('limit', String(limit));
+    const suffix = query.toString() ? `?${query}` : '';
+    return this.request(`/api/agents/sessions${suffix}`, { method: 'GET' });
+  }
+
+  readAgentSession(sessionId, agentId = '', limit = 20) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (agentId) query.set('agent_id', agentId);
+    return this.request(`/api/agents/sessions/${encodeURIComponent(sessionId)}/messages?${query}`, { method: 'GET' });
+  }
+
+  openAgentSession(sessionId, agentId = '') {
+    const query = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : '';
+    return this.request(`/api/agents/sessions/${encodeURIComponent(sessionId)}/open${query}`, { method: 'POST' });
   }
 
   answerAgent(sessionId, answer, questionId = '') {
@@ -571,14 +602,15 @@ class AssistantApi {
     });
   }
 
-  agentProviders(appType = '') {
-    return this.request(`/api/agents/providers?app_type=${encodeURIComponent(appType)}`, { method: 'GET' });
+  agentProviders() {
+    return this.request('/api/agents/providers', { method: 'GET' });
   }
 
-  switchAgentProvider(appType, providerId) {
+  // agentId 是 Magpie 的 Agent ID（claude/codex/pi…），model 是 provider/model。
+  switchAgentProvider(agentId, model) {
     return this.request('/api/agents/switch', {
       method: 'POST',
-      body: JSON.stringify({ app_type: appType, provider_id: providerId, confirmed: true }),
+      body: JSON.stringify({ agent_id: agentId, model, confirmed: true }),
     });
   }
 

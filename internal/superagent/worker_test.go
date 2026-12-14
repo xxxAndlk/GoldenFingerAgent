@@ -29,8 +29,12 @@ func (f *fakeWorkerRunner) RunWorker(ctx context.Context, req superagent.WorkerR
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
+	sessionID := req.SessionID
+	if sessionID == "" {
+		sessionID = "sess-" + req.JobID
+	}
 	return &superagent.WorkerResult{
-		SessionID: "sess-" + req.JobID,
+		SessionID: sessionID,
 		Reply:     "已完成：" + req.Goal,
 		Summary:   "Worker 摘要",
 	}, nil

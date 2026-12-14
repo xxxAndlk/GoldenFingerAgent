@@ -18,6 +18,8 @@ import (
 
 	"goldenfinger/agent/internal/agent"
 	"goldenfinger/agent/internal/agenthub"
+	"goldenfinger/agent/internal/agentsessions"
+	"goldenfinger/agent/internal/agentshare"
 	"goldenfinger/agent/internal/collection"
 	"goldenfinger/agent/internal/deliveryclient"
 	"goldenfinger/agent/internal/device"
@@ -57,6 +59,10 @@ type Server struct {
 	Inbox *inbox.Service
 	// Agents 是本机与 A2A Agent 的统一调度层。
 	Agents *agenthub.Manager
+	// Shared 是跨 Agent 共享的 Skill/MCP 注册表。
+	Shared *agentshare.Registry
+	// AgentSessions 读取并记住桌面/CLI Agent 的原生会话。
+	AgentSessions *agentsessions.Service
 	// AgentDispatcher 持久化执行异步 Agent 任务。
 	AgentDispatcher *agenthub.Dispatcher
 	// Relay 是手机→电脑的中继连接；nil 表示未启用（单机模式）。
@@ -228,6 +234,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
 	mux.HandleFunc("POST /api/summarize", s.handleSummarize)
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
+	mux.HandleFunc("GET /api/agents/sessions", s.handleListAgentSessions)
+	mux.HandleFunc("GET /api/agents/sessions/{id}/messages", s.handleAgentSessionMessages)
+	mux.HandleFunc("POST /api/agents/sessions/{id}/open", s.handleOpenAgentSession)
+	mux.HandleFunc("GET /api/agents/share", s.handleAgentShare)
+	mux.HandleFunc("POST /api/agents/share/refresh", s.handleRefreshAgentShare)
+	mux.HandleFunc("GET /api/settings/agent-models", s.handleListAgentModels)
+	mux.HandleFunc("POST /api/settings/agent-models/{id}/use", s.handleUseAgentModel)
 	mux.HandleFunc("POST /api/agents/open", s.handleOpenAgent)
 	mux.HandleFunc("POST /api/agents/delegate", s.handleDelegateAgent)
 	mux.HandleFunc("POST /api/agents/clarify", s.handleClarifyAgent)
@@ -317,6 +330,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/action-outbox/{id}/approve", s.handleApproveActionOutbox)
 	mux.HandleFunc("POST /api/action-outbox/{id}/reject", s.handleRejectActionOutbox)
 	mux.HandleFunc("POST /api/superagent/route", s.handleRouteTriggers)
+	mux.HandleFunc("GET /api/superagent/workers", s.handleListWorkerSessions)
 	mux.HandleFunc("GET /api/events", s.handleAgentEvents)
 	mux.HandleFunc("GET /api/superagent/health", s.handleSuperAgentHealth)
 	mux.HandleFunc("GET /api/briefs", s.handleListBriefs)

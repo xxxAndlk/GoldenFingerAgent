@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goldenfinger/agent/internal/agentshare"
 	"goldenfinger/agent/internal/store"
 	"goldenfinger/agent/internal/worktask"
 )
@@ -65,6 +66,37 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 }
 
 func (d *Dispatcher) Submit(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey string) (*store.AgentJob, error) {
+	return d.SubmitWithShare(ctx, ownerID, agentID, task, workDir, idempotencyKey, store.AgentJobShare{})
+}
+
+// SubmitModel 是 Submit 的可选模型版本，供 HTTP /api/jobs 使用。
+func (d *Dispatcher) SubmitModel(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey, model string) (*store.AgentJob, error) {
+	return d.submitWithShare(ctx, ownerID, agentID, task, workDir, idempotencyKey, model, store.AgentJobShare{})
+}
+
+// SubmitWithSession 在 SubmitWithShare 基础上记住外部 Agent 原生会话。
+func (d *Dispatcher) SubmitWithSession(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey, sessionID string, share store.AgentJobShare) (*store.AgentJob, error) {
+	return d.SubmitWithSessionModel(ctx, ownerID, agentID, task, workDir, idempotencyKey, sessionID, "", share)
+}
+
+// SubmitWithSessionModel 在 SubmitWithSession 基础上记录本次指定的模型。
+func (d *Dispatcher) SubmitWithSessionModel(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey, sessionID, model string, share store.AgentJobShare) (*store.AgentJob, error) {
+	job, err := d.submitWithShare(ctx, ownerID, agentID, task, workDir, idempotencyKey, model, share)
+	if err != nil || job == nil || strings.TrimSpace(sessionID) == "" {
+		return job, err
+	}
+	if setErr := d.DB.AgentJobs().SetExternalSession(ctx, ownerID, job.ID, strings.TrimSpace(sessionID), time.Now()); setErr != nil {
+		return job, setErr
+	}
+	return job, nil
+}
+
+// SubmitWithShare 与 Submit 相同，但把本次任务选择的共享 Skill/MCP 一起持久化。
+func (d *Dispatcher) SubmitWithShare(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey string, share store.AgentJobShare) (*store.AgentJob, error) {
+	return d.submitWithShare(ctx, ownerID, agentID, task, workDir, idempotencyKey, "", share)
+}
+
+func (d *Dispatcher) submitWithShare(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey, model string, share store.AgentJobShare) (*store.AgentJob, error) {
 	if d.DB == nil {
 		return nil, errors.New("异步任务存储未配置")
 	}
@@ -87,12 +119,18 @@ func (d *Dispatcher) Submit(ctx context.Context, ownerID, agentID, task, workDir
 		return nil, errors.New("幂等键不能超过 200 字符")
 	}
 	now := time.Now()
-	job := &store.AgentJob{ID: uuid.NewString(), OwnerUserID: ownerID, AgentID: agentID, Task: task,
+	job := &store.AgentJob{ID: uuid.NewString(), OwnerUserID: ownerID, AgentID: agentID,
+		Model: strings.TrimSpace(model), Task: task,
 		WorkDir: resolvedWorkDir, Status: store.AgentJobQueued, IdempotencyKey: idempotencyKey, CreatedAt: now, UpdatedAt: now}
 	err = d.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		repos := store.NewRepos(tx)
 		if err := repos.AgentJobs.Create(ctx, job); err != nil {
 			return err
+		}
+		if !share.Empty() {
+			if err := repos.AgentJobs.SetShare(ctx, ownerID, job.ID, share, now); err != nil {
+				return err
+			}
 		}
 		return repos.AgentJobs.AddEvent(ctx, job.ID, "queued", "任务已持久化，等待后台执行", now)
 	})
@@ -222,7 +260,24 @@ func (d *Dispatcher) runNext() error {
 			}
 		}
 	}()
-	invocation, runErr := delegate(ctx, job.AgentID, job.Task, job.WorkDir)
+	share, shareErr := d.DB.AgentJobs().GetShare(ctx, job.OwnerUserID, job.ID)
+	if shareErr != nil {
+		log.Printf("[agent-job] load share: %v", shareErr)
+	}
+	externalSessionID, sessionErr := d.DB.AgentJobs().GetExternalSession(ctx, job.OwnerUserID, job.ID)
+	if sessionErr != nil {
+		log.Printf("[agent-job] load session: %v", sessionErr)
+	}
+	var invocation Invocation
+	var runErr error
+	if d.Delegate != nil {
+		invocation, runErr = delegate(ctx, job.AgentID, job.Task, job.WorkDir)
+	} else if !share.Empty() || externalSessionID != "" || job.Model != "" {
+		invocation, runErr = d.Manager.DelegateAtWithSessionModel(ctx, job.AgentID, job.Task, job.WorkDir,
+			externalSessionID, job.Model, agentshare.Selection{Skills: share.Skills, MCPServers: share.MCPServers})
+	} else {
+		invocation, runErr = delegate(ctx, job.AgentID, job.Task, job.WorkDir)
+	}
 	if runErr == nil && len(invocation.Artifacts) > 0 {
 		note, importErr := d.importArtifacts(ctx, job, invocation.Artifacts)
 		if note != "" {
@@ -255,6 +310,12 @@ func (d *Dispatcher) runNext() error {
 		status, errorText = store.AgentJobFailed, invocation.Output
 	}
 	now := time.Now()
+	if runErr == nil && d.Manager != nil && d.Manager.Sessions != nil && invocation.SessionID != "" {
+		if _, rememberErr := d.Manager.Sessions.RememberID(context.Background(), job.OwnerUserID,
+			job.AgentID, invocation.SessionID); rememberErr != nil {
+			log.Printf("[agent-job] remember session: %v", rememberErr)
+		}
+	}
 	changed, err := d.DB.AgentJobs().Finish(context.Background(), job.ID, status, invocation.Output, errorText, invocation.TaskID, now)
 	if err != nil || !changed {
 		return err

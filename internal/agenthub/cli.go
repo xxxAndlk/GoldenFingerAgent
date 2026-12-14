@@ -109,6 +109,11 @@ exit $LASTEXITCODE
 
 // openCLI 在独立终端中启动交互式 CLI；命令和目录通过 Base64 JSON 传递，避免引号注入。
 func openCLI(ctx context.Context, agent Agent, workDir string) (Invocation, error) {
+	return openCLIWithArgs(ctx, agent, workDir, nil)
+}
+
+// openCLIWithArgs 用于从已有会话进入：Pi 传 --session-id，Claude 传 --resume。
+func openCLIWithArgs(ctx context.Context, agent Agent, workDir string, args []string) (Invocation, error) {
 	if runtime.GOOS != "windows" {
 		return Invocation{}, fmt.Errorf("交互式 CLI 启动目前仅支持 Windows")
 	}
@@ -118,12 +123,12 @@ func openCLI(ctx context.Context, agent Agent, workDir string) (Invocation, erro
 	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
 		return Invocation{}, fmt.Errorf("CLI 工作目录无效：%s", workDir)
 	}
-	commandSpec, _ := json.Marshal(map[string]any{"executable": agent.Executable, "workDir": workDir})
+	commandSpec, _ := json.Marshal(map[string]any{"executable": agent.Executable, "workDir": workDir, "args": args})
 	commandEncoded := base64.StdEncoding.EncodeToString(commandSpec)
 	inner := fmt.Sprintf(`$spec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(%q)) | ConvertFrom-Json
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Set-Location -LiteralPath $spec.workDir
-& $spec.executable
+& $spec.executable @($spec.args)
 `, commandEncoded)
 	launchSpec, _ := json.Marshal(map[string]any{"inner": inner, "workDir": workDir})
 	launchEncoded := base64.StdEncoding.EncodeToString(launchSpec)

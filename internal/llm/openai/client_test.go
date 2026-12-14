@@ -19,6 +19,9 @@ func TestNormalizeProtocolPreservesDeepSeekResponses(t *testing.T) {
 	if got := NormalizeProtocol(ProtocolResponses, "https://one.example"); got != ProtocolResponses {
 		t.Fatalf("other gateway protocol = %q, want %q", got, ProtocolResponses)
 	}
+	if got := NormalizeProtocol(ProtocolAnthropicMessages, "https://api.deepseek.com/anthropic"); got != ProtocolAnthropicMessages {
+		t.Fatalf("anthropic protocol = %q, want %q", got, ProtocolAnthropicMessages)
+	}
 }
 
 func TestResponsesReportsCacheUsage(t *testing.T) {

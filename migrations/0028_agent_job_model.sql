@@ -1,0 +1,1 @@
+ALTER TABLE agent_job ADD COLUMN model TEXT NOT NULL DEFAULT '';

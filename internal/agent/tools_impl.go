@@ -91,7 +91,7 @@ type createTaskArgs struct {
 type createTaskTool struct{}
 
 func (createTaskTool) Spec() llm.ToolSpec {
-	return toolSpec("create_task", `把用户的话语变成一条待办/任务/备忘。kind_hint: intent=打算做但还没做（只提醒别忘了）; fact=已经发生/已订好（会安排行程类提醒）; note=随手记。time_expr_raw 用用户原话（如"后天"）。无法确定时间时也要调用，系统会自动追问。`,
+	return toolSpec("create_task", `把用户的话语变成一条个人待办/提醒/备忘，不是长期工作任务（WorkTask）。kind_hint: intent=打算做但还没做（只提醒别忘了）; fact=已经发生/已订好（会安排行程类提醒）; note=随手记。time_expr_raw 用用户原话（如"后天"）。无法确定时间时也要调用，系统会自动追问。用户说“注册成任务/交给 Worker/把某个 Agent 会话建成任务”时不要用这个工具，改用 register_work_task。`,
 		map[string]any{
 			"raw_text":                 map[string]any{"type": "string", "description": "用户原话"},
 			"kind_hint":                map[string]any{"type": "string", "enum": []string{"intent", "fact", "alarm", "note"}},

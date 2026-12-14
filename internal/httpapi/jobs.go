@@ -14,6 +14,7 @@ import (
 // JobService 是持久化异步 Agent 任务队列（agenthub.Dispatcher 满足该接口）。
 type JobService interface {
 	Submit(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey string) (*store.AgentJob, error)
+	SubmitModel(ctx context.Context, ownerID, agentID, task, workDir, idempotencyKey, model string) (*store.AgentJob, error)
 	Get(ctx context.Context, ownerID, id string) (*store.AgentJob, []store.AgentJobEvent, error)
 	List(ctx context.Context, ownerID string, limit int) ([]store.AgentJob, error)
 	Cancel(ctx context.Context, ownerID, id string) (*store.AgentJob, error)
@@ -40,6 +41,7 @@ func (s *Server) handleJobSubmit(w http.ResponseWriter, r *http.Request) {
 		AgentID        string `json:"agent_id"`
 		Task           string `json:"task"`
 		WorkDir        string `json:"work_dir"`
+		Model          string `json:"model"`
 		IdempotencyKey string `json:"idempotency_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
@@ -54,7 +56,7 @@ func (s *Server) handleJobSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "agent_id 为 Super-agent 保留值")
 		return
 	}
-	job, err := s.Jobs.Submit(r.Context(), u.ID, req.AgentID, req.Task, req.WorkDir, req.IdempotencyKey)
+	job, err := s.Jobs.SubmitModel(r.Context(), u.ID, req.AgentID, req.Task, req.WorkDir, req.IdempotencyKey, req.Model)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return

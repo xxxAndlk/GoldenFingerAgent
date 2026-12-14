@@ -27,12 +27,13 @@ type Client struct {
 }
 
 const (
-	ProtocolResponses       = "responses"
-	ProtocolChatCompletions = "chat_completions"
+	ProtocolResponses         = "responses"
+	ProtocolChatCompletions   = "chat_completions"
+	ProtocolAnthropicMessages = llm.ProtocolAnthropicMessages
 )
 
 func NormalizeProtocol(protocol, baseURL string) string {
-	if protocol == ProtocolChatCompletions || protocol == ProtocolResponses {
+	if protocol == ProtocolChatCompletions || protocol == ProtocolResponses || protocol == ProtocolAnthropicMessages {
 		return protocol
 	}
 	return ProtocolResponses

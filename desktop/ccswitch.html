@@ -4,30 +4,50 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CC Switch 代理与额度</title>
+  <title>Magpie 模型网关</title>
   <link rel="stylesheet" href="windows.css">
 </head>
 <body>
   <main class="aux-shell ccswitch-shell">
     <header class="aux-header">
-      <div><h1>CC Switch</h1><p>代理供应商、用量与额度；密钥不会显示</p></div>
-      <button id="providers-load" class="secondary-button">刷新用量</button>
+      <div><h1>Magpie 模型网关</h1><p>统一查看本机 Magpie 模型，并把选定模型写入对应 Agent</p></div>
+      <button id="providers-load" class="secondary-button">刷新</button>
     </header>
+
     <section class="window-section">
-      <div class="setting-row">
-        <label for="provider-type">工具类型</label>
-        <select id="provider-type">
-          <option value="">全部</option>
+      <div class="section-heading"><h2>网关状态</h2><span>只读 Magpie，不显示供应商密钥</span></div>
+      <div id="gateway-status" class="status-text" role="status">正在读取 Magpie…</div>
+    </section>
+
+    <section class="window-section">
+      <div class="section-heading"><h2>已启用的模型</h2><span>在 Magpie 的 Providers / Agents 中启用后才会出现</span></div>
+      <div id="provider-status" class="status-text list-status">尚未读取</div>
+      <section id="provider-list" class="provider-list"></section>
+    </section>
+
+    <section class="window-section">
+      <div class="section-heading"><h2>配置 Agent 使用</h2><span>会修改目标 Agent 自己的配置文件；新会话生效</span></div>
+      <div class="directory-row">
+        <select id="model-agent" aria-label="目标 Agent">
           <option value="claude">Claude Code</option>
           <option value="codex">Codex</option>
           <option value="pi">Pi</option>
-          <option value="gemini">Gemini</option>
+          <option value="opencode">OpenCode</option>
+          <option value="kimi">Kimi Code</option>
+          <option value="workbuddy">WorkBuddy</option>
         </select>
+        <select id="model-choice" aria-label="模型">
+          <option value="">先刷新模型</option>
+        </select>
+        <button id="model-apply" class="primary-button" type="button">写入该 Agent</button>
       </div>
-      <p class="section-description">目前仅 Claude Code 支持确认后备份切换；其他供应商只读。</p>
+      <p id="model-apply-status" class="status-text" role="status"></p>
     </section>
-    <div id="provider-status" class="status-text list-status">尚未读取</div>
-    <section id="provider-list" class="provider-list"></section>
+
+    <section class="window-section">
+      <div class="section-heading"><h2>额度与用量</h2><span>来自 Magpie 网关</span></div>
+      <pre id="provider-usage" class="session-messages"></pre>
+    </section>
   </main>
   <script src="ccswitch.js"></script>
 </body>

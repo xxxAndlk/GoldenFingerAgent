@@ -23,7 +23,11 @@ func newFakeJobs() *fakeJobs {
 	return &fakeJobs{jobs: map[string]*store.AgentJob{}, events: map[string][]store.AgentJobEvent{}}
 }
 
-func (f *fakeJobs) Submit(_ context.Context, ownerID, agentID, task, workDir, key string) (*store.AgentJob, error) {
+func (f *fakeJobs) Submit(ctx context.Context, ownerID, agentID, task, workDir, key string) (*store.AgentJob, error) {
+	return f.SubmitModel(ctx, ownerID, agentID, task, workDir, key, "")
+}
+
+func (f *fakeJobs) SubmitModel(_ context.Context, ownerID, agentID, task, workDir, key, model string) (*store.AgentJob, error) {
 	if task == "" {
 		return nil, errors.New("任务不能为空")
 	}
@@ -35,7 +39,7 @@ func (f *fakeJobs) Submit(_ context.Context, ownerID, agentID, task, workDir, ke
 	f.seq++
 	job := &store.AgentJob{
 		ID: "job-" + string(rune('0'+f.seq)), OwnerUserID: ownerID, AgentID: agentID,
-		Task: task, WorkDir: workDir, Status: store.AgentJobQueued, IdempotencyKey: key,
+		Model: model, Task: task, WorkDir: workDir, Status: store.AgentJobQueued, IdempotencyKey: key,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	f.jobs[job.ID] = job

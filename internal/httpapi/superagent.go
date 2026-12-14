@@ -565,7 +565,10 @@ func (s *Server) handleRouteTriggers(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("mode") == "llm" && s.Runtime != nil {
 		rt := s.effectiveRuntime()
 		if rt != nil && rt.LLM != nil {
-			router = &superagent.LLMRouter{Client: rt.LLM, Model: rt.Model, TaskIndex: s.SuperAgent.TaskIndex}
+			router = &superagent.LLMRouter{
+				Client: rt.LLM, Model: rt.Model,
+				TaskIndex: s.SuperAgent.TaskIndex, WorkerIndex: s.SuperAgent.WorkerSessions,
+			}
 		}
 	}
 	results, err := s.SuperAgent.RoutePending(r.Context(), u.ID, router,
@@ -578,6 +581,27 @@ func (s *Server) handleRouteTriggers(w http.ResponseWriter, r *http.Request) {
 		results = []superagent.RouteResult{}
 	}
 	writeJSON(w, 200, map[string]any{"results": results})
+}
+
+// GET /api/superagent/workers —— Router 当前看到的可复用 Worker 会话目录。
+// 只读投影，便于排障与确认导航目标；不改动任务状态。
+func (s *Server) handleListWorkerSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuperAgent(w) {
+		return
+	}
+	u := s.currentUser(w, r)
+	if u == nil {
+		return
+	}
+	workers, err := s.SuperAgent.WorkerSessions(r.Context(), u.ID)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	if workers == nil {
+		workers = []superagent.WorkerSessionEntry{}
+	}
+	writeJSON(w, 200, map[string]any{"workers": workers})
 }
 
 func (s *Server) handleAgentEvents(w http.ResponseWriter, r *http.Request) {

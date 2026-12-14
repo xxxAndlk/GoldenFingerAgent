@@ -20,6 +20,7 @@ type Repos struct {
 	InboxSnoozes        *InboxSnoozeRepo
 	InboxWatches        *InboxWatchRepo
 	AgentJobs           *AgentJobRepo
+	ExternalSessions    *ExternalSessionRepo
 	AgentNotifications  *AgentNotificationRepo
 	LongTerm            *LongTermEdgeRepo
 	Threads             *ThreadRepo
@@ -81,6 +82,7 @@ func NewRepos(q Querier) *Repos {
 		InboxSnoozes:        NewInboxSnoozeRepo(q),
 		InboxWatches:        NewInboxWatchRepo(q),
 		AgentJobs:           NewAgentJobRepo(q),
+		ExternalSessions:    NewExternalSessionRepo(q),
 		AgentNotifications:  NewAgentNotificationRepo(q),
 		LongTerm:            NewLongTermRepo(q),
 		Threads:             NewThreadRepo(q),

@@ -241,6 +241,15 @@ func (w *WorkerManager) runJob(parent context.Context, job *store.AgentJob) erro
 
 	var controller agent.StepController
 	var contextBlocks []string
+	// 先创建/绑定 Worker 会话再执行：Router、工作台与后续执行段从任务一开始
+	// 就能看到同一个 session，不必等执行结束才知道会话 ID。
+	if w.Tasks != nil && job.WorkTaskID != "" && strings.TrimSpace(job.SessionID) == "" {
+		if sessionID, err := w.createWorkerSession(ctx, job); err != nil {
+			log.Printf("[superagent-worker] bind session %s: %v", job.ID, err)
+		} else {
+			job.SessionID = sessionID
+		}
+	}
 	if w.Tasks != nil && job.WorkTaskID != "" {
 		if _, err := w.Tasks.SetActive(ctx, job.OwnerUserID, job.WorkTaskID, job.ID, job.SessionID); err != nil {
 			_ = w.DB.AgentJobs().AddEvent(context.Background(), job.ID, "cancelled",
@@ -311,7 +320,11 @@ func (w *WorkerManager) runJob(parent context.Context, job *store.AgentJob) erro
 			summary = truncateRunes(result.Reply, 4000)
 		}
 		if result.SessionID != "" {
-			sessionID = result.SessionID
+			if id, ok := w.existingWorkerSession(job, result.SessionID); ok {
+				sessionID = id
+			} else if sessionID == "" {
+				sessionID = result.SessionID
+			}
 		}
 	}
 
@@ -343,6 +356,15 @@ func (w *WorkerManager) runJob(parent context.Context, job *store.AgentJob) erro
 	})
 	if err != nil {
 		return fmt.Errorf("finish worker %s: %w", job.ID, err)
+	}
+	// 执行结束后再确认一次绑定：Runner 可能实际使用了另一个会话（例如旧库
+	// 迁移前创建的 worker 会话），后续执行段必须继续用它。
+	if w.Tasks != nil && job.WorkTaskID != "" && sessionID != "" {
+		bindCtx, bindCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if bindErr := w.Tasks.BindSession(bindCtx, job.OwnerUserID, job.WorkTaskID, sessionID); bindErr != nil {
+			log.Printf("[superagent-worker] persist session %s: %v", job.ID, bindErr)
+		}
+		bindCancel()
 	}
 	w.syncTaskSegment(job, result, status, sessionID, summary, errorText)
 	if status == store.AgentJobCompleted {
@@ -551,6 +573,49 @@ func (w *WorkerManager) RouteToWorker(ctx context.Context, ownerID string, trigg
 			"trigger_id": trigger.ID, "thread_id": trigger.ThreadID,
 		})
 	})
+}
+
+// createWorkerSession 为 WorkTask 预创建持久 Worker 会话，并立刻写回
+// agent_job 与 work_task。这样 Router 的 reuse_worker 能在执行中/结束后
+// 直接选中同一个会话，而不是另起一个上下文。
+func (w *WorkerManager) createWorkerSession(ctx context.Context, job *store.AgentJob) (string, error) {
+	repos := store.NewRepos(w.DB)
+	session := &store.ChatSession{
+		OwnerUserID: job.OwnerUserID, Kind: "worker",
+		ThreadID: job.ThreadID, WorkTaskID: job.WorkTaskID,
+	}
+	if err := repos.Sessions.Create(ctx, session); err != nil {
+		return "", err
+	}
+	if err := repos.AgentJobs.SetSession(ctx, job.OwnerUserID, job.ID, session.ID, w.now()); err != nil {
+		return "", err
+	}
+	if w.Tasks != nil {
+		if err := w.Tasks.BindSession(ctx, job.OwnerUserID, job.WorkTaskID, session.ID); err != nil {
+			return "", err
+		}
+	}
+	_ = appendEvent(ctx, repos, job.OwnerUserID, "worker.session.bound", "worker_task", job.ID, map[string]any{
+		"work_task_id": job.WorkTaskID, "session_id": session.ID, "thread_id": job.ThreadID,
+	})
+	return session.ID, nil
+}
+
+// existingWorkerSession 只接受真实存在、属于同一 owner 且绑定同一任务的
+// worker 会话；Runner 返回野会话 ID 时回退到已绑定的 job.SessionID。
+func (w *WorkerManager) existingWorkerSession(job *store.AgentJob, candidate string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", false
+	}
+	session, err := store.NewRepos(w.DB).Sessions.Get(context.Background(), candidate)
+	if err != nil || session.OwnerUserID != job.OwnerUserID || session.Kind != "worker" {
+		return "", false
+	}
+	if job.WorkTaskID != "" && session.WorkTaskID != job.WorkTaskID {
+		return "", false
+	}
+	return session.ID, true
 }
 
 func (w *WorkerManager) Cancel(ctx context.Context, ownerID, id string) (*store.AgentJob, error) {

@@ -7,6 +7,7 @@ import (
 
 	"goldenfinger/agent/internal/agent"
 	"goldenfinger/agent/internal/llm"
+	"goldenfinger/agent/internal/store"
 )
 
 type asyncTool struct {
@@ -39,17 +40,23 @@ func asyncSpec(name, description, schema string) llm.ToolSpec {
 // AsyncTools 用持久化异步派发覆盖同名 delegate_agent，并提供查询和取消工具。
 func AsyncTools(dispatcher *Dispatcher) []agent.Tool {
 	return []agent.Tool{
-		asyncTool{dispatcher: dispatcher, spec: asyncSpec("delegate_agent", "异步派发 Agent 任务：持久化后立即返回 task_id，不等待执行完成。结果会保存并发送可靠通知；之后用 get_agent_task 查询", `{"type":"object","properties":{"agent_id":{"type":"string"},"task":{"type":"string"},"work_dir":{"type":"string"},"idempotency_key":{"type":"string","description":"可选：客户端幂等键，重复提交返回原任务"}},"required":["agent_id","task"],"additionalProperties":false}`), run: func(ctx context.Context, raw json.RawMessage, ownerID string) (any, error) {
+		asyncTool{dispatcher: dispatcher, spec: asyncSpec("delegate_agent", "异步派发 Agent 任务：持久化后立即返回 task_id，不等待执行完成。结果会保存并发送可靠通知；之后用 get_agent_task 查询", `{"type":"object","properties":{"agent_id":{"type":"string"},"task":{"type":"string"},"work_dir":{"type":"string"},"session_id":{"type":"string","description":"可选：list_agent_sessions 返回的会话 ID；CLI 会按 ID 恢复"},"model":{"type":"string","description":"可选：本次使用的模型（CLI 用 list_agent_models 返回的 provider/model）"},"idempotency_key":{"type":"string","description":"可选：客户端幂等键，重复提交返回原任务"},"skills":{"type":"array","items":{"type":"string"}},"mcp_servers":{"type":"array","items":{"type":"string"}}},"required":["agent_id","task"],"additionalProperties":false}`), run: func(ctx context.Context, raw json.RawMessage, ownerID string) (any, error) {
 			var args struct {
-				AgentID        string `json:"agent_id"`
-				Task           string `json:"task"`
-				WorkDir        string `json:"work_dir"`
-				IdempotencyKey string `json:"idempotency_key"`
+				AgentID        string   `json:"agent_id"`
+				Task           string   `json:"task"`
+				WorkDir        string   `json:"work_dir"`
+				SessionID      string   `json:"session_id"`
+				Model          string   `json:"model"`
+				IdempotencyKey string   `json:"idempotency_key"`
+				Skills         []string `json:"skills"`
+				MCPServers     []string `json:"mcp_servers"`
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return nil, err
 			}
-			return dispatcher.Submit(ctx, ownerID, args.AgentID, args.Task, args.WorkDir, args.IdempotencyKey)
+			share := store.AgentJobShare{Skills: args.Skills, MCPServers: args.MCPServers}
+			return dispatcher.SubmitWithSessionModel(ctx, ownerID, args.AgentID, args.Task, args.WorkDir,
+				args.IdempotencyKey, args.SessionID, args.Model, share)
 		}},
 		asyncTool{dispatcher: dispatcher, spec: asyncSpec("list_agent_tasks", "列出当前用户的异步 Agent 任务及状态，不返回其他用户任务", `{"type":"object","properties":{"limit":{"type":"integer","description":"可选，默认 50，最大 200"}},"additionalProperties":false}`), run: func(ctx context.Context, raw json.RawMessage, ownerID string) (any, error) {
 			var args struct {

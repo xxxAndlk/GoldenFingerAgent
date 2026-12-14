@@ -12,7 +12,7 @@
     <header class="aux-header">
       <div><h1>Agent 与设置</h1><p>调度其他 Agent，管理模型和工作轨迹</p></div>
       <div class="header-actions">
-        <button id="ccswitch-open" class="secondary-button">CC Switch 代理与额度</button>
+        <button id="ccswitch-open" class="secondary-button">Magpie 模型网关</button>
         <button id="agents-refresh" class="secondary-button">重新扫描</button>
       </div>
     </header>
@@ -36,6 +36,29 @@
           <input id="agent-workdir" type="text" placeholder="默认：金手指当前项目目录" aria-label="工作目录">
           <button id="workdir-choose" class="secondary-button">选择文件夹</button>
         </div>
+        <div class="directory-row">
+          <select id="agent-model" aria-label="本次使用的模型">
+            <option value="">使用目标 Agent 自己的模型</option>
+          </select>
+          <span class="path-text">可选：从 Magpie 已启用模型中选择，派发结果会标明 Agent 和模型</span>
+        </div>
+      </section>
+
+      <section class="window-section session-section">
+        <div class="section-heading"><h2>Agent 已有会话（候选）</h2><span>只有用户明确添加、或金手指创建的会话才是 Worker；其它历史会话不算</span></div>
+        <div class="directory-row">
+          <select id="session-agent" aria-label="会话所属 Agent">
+            <option value="">全部 Agent</option>
+            <option value="ohmygame">OhMyGame</option>
+            <option value="pi">Pi</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="codex">Codex</option>
+          </select>
+          <button id="sessions-refresh" class="secondary-button" type="button">刷新会话</button>
+        </div>
+        <div id="session-status" class="status-text" role="status">选择 Agent 后刷新</div>
+        <ul id="agent-session-list" class="skill-list"></ul>
+        <pre id="session-messages" class="session-messages" hidden></pre>
       </section>
 
       <div id="agent-status" class="status-text list-status" role="status">尚未扫描</div>
@@ -81,11 +104,22 @@
           </span>
         </summary>
         <div class="config-body">
-          <ul id="model-list" class="model-list"></ul>
-          <button id="model-new" class="add-row" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.6v12.8M5.6 12h12.8"/></svg>
-            新增模型
-          </button>
+          <div id="agent-model-section">
+            <div class="model-editor-head">
+              <strong>Magpie 模型（已去重）</strong>
+              <button id="agent-model-refresh" class="link-button" type="button">重新扫描</button>
+            </div>
+            <p class="section-description">只读取 Magpie 网关当前启用的模型，按 Base URL + 模型 + 接口协议去重；点“使用”即可切换，不需要手动填写。</p>
+            <div id="agent-model-status" class="path-text" role="status">正在扫描…</div>
+            <ul id="agent-model-list" class="model-list"></ul>
+          </div>
+          <details id="saved-models" class="saved-models">
+            <summary>金手指已保存的模型 / 手动填写（高级）</summary>
+            <ul id="model-list" class="model-list"></ul>
+            <button id="model-new" class="add-row" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.6v12.8M5.6 12h12.8"/></svg>
+              手动新增模型
+            </button>
 
           <form id="settings-form" class="settings-form model-editor" hidden>
             <div class="model-editor-head">
@@ -102,6 +136,7 @@
             <select id="protocol">
               <option value="chat_completions">Chat Completions（兼容接口）</option>
               <option value="responses">Responses（DeepSeek / OpenAI）</option>
+              <option value="anthropic_messages">Anthropic Messages（Claude / MiniMax）</option>
             </select>
             <label for="api-key">API Key</label>
             <input id="api-key" type="password" autocomplete="off" placeholder="留空或保留掩码则不修改">
@@ -120,6 +155,7 @@
               <button id="save-settings" class="primary-button" type="submit">保存并应用</button>
             </div>
           </form>
+          </details>
           <code id="settings-path" class="path-text"></code>
         </div>
       </details>

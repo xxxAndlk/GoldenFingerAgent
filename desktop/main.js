@@ -734,7 +734,7 @@ function buildTrayMenu() {
     { type: 'separator' },
     { label: '工作台（任务 / 审批 / 简报）', click: () => openAuxWindow('workbench') },
     { label: 'Agent 与设置', click: () => openAuxWindow('agents') },
-    { label: 'CC Switch 代理与额度', click: () => openAuxWindow('ccswitch') },
+    { label: 'Magpie 模型网关', click: () => openAuxWindow('ccswitch') },
     { type: 'separator' },
     { label: '退出金手指管家', click: () => app.quit() },
   ]);
@@ -860,7 +860,7 @@ function allowSafeExternalLinks(window) {
 function openAuxWindow(kind) {
   const configs = {
     agents: { file: 'agents.html', title: 'Agent 与设置', width: 900, height: 780, minWidth: 620, minHeight: 560 },
-    ccswitch: { file: 'ccswitch.html', title: 'CC Switch 代理与额度', width: 720, height: 700, minWidth: 520, minHeight: 480 },
+    ccswitch: { file: 'ccswitch.html', title: 'Magpie 模型网关', width: 760, height: 720, minWidth: 560, minHeight: 500 },
     workbench: { file: 'workbench.html', title: '工作台', width: 920, height: 720, minWidth: 640, minHeight: 520 },
   };
   const config = configs[kind];
@@ -1590,10 +1590,22 @@ ipcMain.handle('agents:choose-directory', async () => {
   const result = await dialog.showOpenDialog(parent, { title: '选择 Agent 的项目文件夹', properties: ['openDirectory'] });
   return result.canceled ? '' : (result.filePaths[0] || '');
 });
-ipcMain.handle('agents:delegate', async (_event, agentId, task, workDir) => {
+ipcMain.handle('agents:sessions', async (_event, options) => {
+  await ensureServer();
+  return api.listAgentSessions(options || {});
+});
+ipcMain.handle('agents:session-messages', async (_event, sessionId, agentId, limit) => {
+  await ensureServer();
+  return api.readAgentSession(String(sessionId || ''), String(agentId || ''), Number(limit) || 20);
+});
+ipcMain.handle('agents:session-open', async (_event, sessionId, agentId) => {
+  await ensureServer();
+  return api.openAgentSession(String(sessionId || ''), String(agentId || ''));
+});
+ipcMain.handle('agents:delegate', async (_event, agentId, task, workDir, sessionId, model) => {
   await ensureServer();
   const id = String(agentId || '');
-  const result = await api.delegateAgent(id, String(task || ''), String(workDir || ''));
+  const result = await api.delegateAgent(id, String(task || ''), String(workDir || ''), String(sessionId || ''), String(model || ''));
   const listing = await api.listAgents();
   const agent = (listing.agents || []).find(item => item.id === id);
   if (widget && !widget.isDestroyed()) widget.webContents.send('agents:delegated', { name: agent ? agent.name : id, result });
@@ -1613,17 +1625,19 @@ ipcMain.handle('agents:register-a2a', async (_event, endpoint) => {
   await ensureServer();
   return api.registerA2A(endpoint || {});
 });
-ipcMain.handle('agents:providers', async (_event, appType) => {
+ipcMain.handle('agents:providers', async () => {
   await ensureServer();
-  return api.agentProviders(String(appType || ''));
+  return api.agentProviders();
 });
-ipcMain.handle('agents:switch-provider', async (_event, appType, providerId) => {
+ipcMain.handle('agents:switch-provider', async (_event, agentId, model) => {
   await ensureServer();
-  return api.switchAgentProvider(String(appType || ''), String(providerId || ''));
+  return api.switchAgentProvider(String(agentId || ''), String(model || ''));
 });
 ipcMain.handle('settings:get-llm', async () => { await ensureServer(); return api.getLLMSettings(); });
 // 完整设置：当前模型 + 模型方案 + 搜索密钥 + 中继（供设置页一次性渲染）
 ipcMain.handle('settings:get-all', async () => { await ensureServer(); return api.getSettings(); });
+ipcMain.handle('settings:get-agent-models', async () => { await ensureServer(); return api.getAgentModels(); });
+ipcMain.handle('settings:use-agent-model', async (_event, id) => { await ensureServer(); return api.useAgentModel(id); });
 ipcMain.handle('settings:save-model', async (_event, model) => { await ensureServer(); return api.saveModel(model); });
 ipcMain.handle('settings:activate-model', async (_event, id) => { await ensureServer(); return api.activateModel(id); });
 ipcMain.handle('settings:delete-model', async (_event, id) => { await ensureServer(); return api.deleteModel(id); });

@@ -1376,6 +1376,13 @@ details.trace .tlines {
   white-space: nowrap;
 }
 .model-list { display: grid; gap: 8px; }
+.saved-models { margin-top: 14px; padding-top: 12px; border-top: .5px solid var(--separator); }
+.saved-models > summary { cursor: pointer; color: var(--label-2); font-size: 12px; font-weight: 600; margin-bottom: 10px; }
+.saved-models[open] > summary { color: var(--label); }
+.model-source { margin-bottom: 4px; }
+.model-group { margin-top: 8px; border: .5px solid var(--separator); border-radius: var(--r-md); background: var(--fill-2); overflow: hidden; }
+.model-group > summary { cursor: pointer; padding: 11px 13px; color: var(--label); font-size: 13px; font-weight: 600; }
+.model-group > .model-list { padding: 0 10px 10px; }
 .model-row {
   display: flex;
   align-items: center;
@@ -2407,27 +2414,54 @@ body.child .panel-btn, body.child .adv { display: none; }
           <span>模型配置</span>
           <small v-if="activeModelLabel">当前：{{ activeModelLabel }}</small>
         </div>
-        <div class="model-list" v-if="models.length">
-          <div class="model-row" :class="{ active: m.active }" v-for="m in models" :key="m.id || m.model">
-            <button class="model-pick" type="button" :disabled="!m.id || m.active" @click="activateModelById(m.id)">
-              <span class="model-dot" aria-hidden="true"></span>
-              <span class="model-info">
-                <strong>{{ m.name || m.model }}</strong>
-                <small>{{ modelMeta(m) }}</small>
-              </span>
-            </button>
-            <div class="model-actions">
-              <button class="model-action" type="button" title="编辑" aria-label="编辑" @click="openModelEditor(m)">
-                <svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
+        <div class="model-source">
+          <div class="model-config-head" style="margin-top:2px">
+            <span>Magpie 模型（已去重）</span>
+            <small>只显示 Magpie 已启用模型</small>
+          </div>
+          <div v-if="agentModels.length">
+            <details class="model-group" v-for="group in agentModelGroups" :key="group.name" :open="group.open">
+              <summary>{{ group.name }} · {{ group.count }} 个模型</summary>
+              <div class="model-list">
+                <div class="model-row" v-for="m in group.models" :key="m.id">
+                  <span class="model-info">
+                    <strong>{{ m.name || m.model }}</strong>
+                    <small>{{ agentModelMeta(m) }}</small>
+                  </span>
+                  <div class="model-actions">
+                    <button class="link-button" type="button" :disabled="!m.has_key || isAgentModelActive(m)" @click="useAgentModel(m)">{{ isAgentModelActive(m) ? '当前使用' : (m.has_key ? '使用' : '缺少 Key') }}</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+          <div v-else class="empty model-empty">没有扫描到 Magpie 模型；请确认 Magpie 网关已启动并启用模型后刷新。</div>
+          <p v-if="agentModelWarnings.length" class="path-text">{{ agentModelWarnings.join('；') }}</p>
+        </div>
+        <details class="saved-models">
+          <summary>金手指已保存的模型 / 手动填写（高级）</summary>
+          <div class="model-list" v-if="models.length">
+            <div class="model-row" :class="{ active: m.active }" v-for="m in models" :key="m.id || m.model">
+              <button class="model-pick" type="button" :disabled="!m.id || m.active" @click="activateModelById(m.id)">
+                <span class="model-dot" aria-hidden="true"></span>
+                <span class="model-info">
+                  <strong>{{ m.name || m.model }}</strong>
+                  <small>{{ modelMeta(m) }}</small>
+                </span>
               </button>
-              <button v-if="m.id" class="model-action danger" type="button" title="删除" aria-label="删除" @click="deleteModel(m)">
-                <svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
-              </button>
+              <div class="model-actions">
+                <button class="model-action" type="button" title="编辑" aria-label="编辑" @click="openModelEditor(m)">
+                  <svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
+                </button>
+                <button v-if="m.id" class="model-action danger" type="button" title="删除" aria-label="删除" @click="deleteModel(m)">
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-        <div v-else class="empty model-empty">还没有保存的模型，点下面「新增模型」填第一套配置。</div>
-        <button class="add-model" type="button" @click="openModelEditor()"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新增模型</button>
+          <div v-else class="empty model-empty">还没有保存的模型；一般直接使用上面的扫描结果即可。</div>
+          <button class="add-model" type="button" @click="openModelEditor()"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>手动新增模型</button>
+        </details>
 
         <form class="model-editor" v-if="modelEditorOpen" @submit.prevent="saveModelEditor">
           <div class="model-editor-head">
@@ -2444,6 +2478,7 @@ body.child .panel-btn, body.child .adv { display: none; }
           <select v-model="modelEditor.protocol">
             <option value="chat_completions">Chat Completions（兼容接口）</option>
             <option value="responses">Responses（DeepSeek / OpenAI）</option>
+            <option value="anthropic_messages">Anthropic Messages（Claude / MiniMax）</option>
           </select>
           <label>API Key</label>
           <input v-model.trim="modelEditor.api_key" type="password" :placeholder="modelEditor.has_key ? '已保存（' + modelEditor.saved_key + '），留空则不修改' : 'sk-...'" autocomplete="new-password">
@@ -2712,6 +2747,8 @@ createApp({
       channelPolicyAllowed: true,
       channelSaving: false,
       models: [],
+      agentModels: [],
+      agentModelWarnings: [],
       activeModelId: '',
       themeMode: parseThemeMode(),
       // 快捷词只把提示填进输入框，不直接发送：编好的假例子会被模型当真事写进长期记忆。
@@ -4205,13 +4242,56 @@ createApp({
       return 'high · 标准';
     },
     protocolLabel(value) {
-      return value === 'chat_completions' ? 'Chat Completions' : 'Responses';
+      if (value === 'chat_completions') return 'Chat Completions';
+      if (value === 'anthropic_messages') return 'Anthropic Messages';
+      return 'Responses';
     },
     modelMeta(model) {
       const parts = [model.model, this.protocolLabel(model.protocol), this.effortLabel(model.reasoning_effort)];
       if (model.max_output) parts.push('输出 ' + model.max_output);
+      if (model.source) parts.push('来源 ' + model.source);
       if (!model.has_key) parts.push('缺少 Key');
       return parts.join(' · ');
+    },
+    agentModelGroups() {
+      const groups = new Map();
+      for (const model of this.agentModels) {
+        if (!String(model.source || '').startsWith('Magpie')) continue;
+        const name = 'Magpie';
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(model);
+      }
+      const order = ['Magpie', 'Claude Code', 'Pi', 'OhMyGame'];
+      return [...groups.entries()].sort((a, b) => {
+        const ai = order.indexOf(a[0]), bi = order.indexOf(b[0]);
+        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a[0].localeCompare(b[0]);
+      }).map(([name, models]) => ({ name, models, count: models.length, open: name !== 'OhMyGame' }));
+    },
+    agentModelMeta(model) {
+      const parts = [model.model, this.protocolLabel(model.protocol)];
+      if (model.source) parts.push('来源 ' + model.source);
+      if (model.sources && model.sources.length > 1) parts.push('合并 ' + model.sources.length + ' 个来源');
+      if (!model.has_key) parts.push('缺少 Key');
+      return parts.join(' · ');
+    },
+    isAgentModelActive(model) {
+      const active = this.models.find(m => m.active);
+      if (!active) return false;
+      const base = value => String(value || '').replace(/\/$/, '').toLowerCase();
+      return base(active.base_url) === base(model.base_url) && active.model === model.model;
+    },
+    async useAgentModel(model) {
+      if (!model || !model.id) return;
+      try {
+        const res = await apiFetch('/api/settings/agent-models/' + encodeURIComponent(model.id) + '/use', { method: 'POST' });
+        const env = await res.json();
+        if (env.error) { alert('导入失败：' + env.error); return; }
+        this.applyEnvelope(env);
+        this.settingsSaved = true;
+        await this.loadAgentModels();
+      } catch (e) {
+        alert('连接不上服务器，稍后再试。');
+      }
     },
     openModelEditor(model) {
       this.settingsSaved = false;
@@ -4221,20 +4301,21 @@ createApp({
           name: model.name || '',
           base_url: model.base_url || '',
           model: model.model || '',
-          protocol: model.protocol === 'chat_completions' ? 'chat_completions' : 'responses',
+          protocol: ['chat_completions','responses','anthropic_messages'].includes(model.protocol) ? model.protocol : 'responses',
           api_key: '',
           has_key: !!model.has_key,
           saved_key: model.api_key || '',
           reasoning_effort: (model.reasoning_effort === 'low' || model.reasoning_effort === 'max') ? model.reasoning_effort : 'high',
           max_context: model.max_context || 0,
-          max_output: model.max_output || 0
+          max_output: model.max_output || 0,
+          source: model.source || ''
         };
         this.modelStatus = this.editingModelId ? '修改后点「保存并应用」' : '保存后会新增一套方案并立即启用';
       } else {
         this.editingModelId = '';
         this.modelEditor = {
           name: '', base_url: '', model: '', protocol: 'responses', api_key: '',
-          has_key: false, saved_key: '', reasoning_effort: 'high', max_context: 0, max_output: 0
+          has_key: false, saved_key: '', reasoning_effort: 'high', max_context: 0, max_output: 0, source: ''
         };
         this.modelStatus = '填好配置后点「保存并应用」';
       }
@@ -4266,6 +4347,7 @@ createApp({
             reasoning_effort: editor.reasoning_effort,
             max_context: Number(editor.max_context) || 0,
             max_output: Number(editor.max_output) || 0,
+            source: editor.source || '',
             active: true
           })
         });
@@ -4412,7 +4494,18 @@ createApp({
         const env = await apiFetch('/api/settings').then(r => r.json());
         this.applyEnvelope(env);
         this.settingsSaved = false;
+        this.loadAgentModels();
       } catch (e) {}
+    },
+    async loadAgentModels() {
+      try {
+        const data = await apiFetch('/api/settings/agent-models').then(r => r.json());
+        this.agentModels = data.models || [];
+        this.agentModelWarnings = data.warnings || [];
+      } catch (e) {
+        this.agentModels = [];
+        this.agentModelWarnings = [];
+      }
     },
     async saveSearchKey() {
       this.searchSaving = true;

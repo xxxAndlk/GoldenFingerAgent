@@ -85,12 +85,22 @@ const TOOL_LABELS = {
   bash: '正在执行命令',
   delegate_agent: '正在等待 Agent 完成',
   list_agents: '正在读取 Agent 配置',
+  list_shared_resources: '正在读取共享 Skill 与 MCP',
+  list_agent_sessions: '正在读取 Agent 会话',
+  read_agent_session: '正在读取会话消息',
+  register_work_task: '正在登记工作任务',
+  list_work_tasks: '正在读取工作任务',
+  start_work_task: '正在启动工作任务',
+  list_agent_models: '正在读取 Magpie 模型',
+  agent_provider_usage: '正在读取 Magpie 额度',
+  configure_agent_model: '正在写入 Agent 模型配置',
+  open_agent_session: '正在进入 Agent 会话',
   refresh_agents: '正在重新扫描 Agent',
   open_agent: '正在唤起 Agent',
   memory_search: '正在检索长期记忆',
   remember: '正在写入长期记忆'
 };
-const WAITING_TOOLS = new Set(['delegate_agent', 'open_agent']);
+const WAITING_TOOLS = new Set(['delegate_agent', 'open_agent', 'open_agent_session']);
 
 function setChatStatus(state, text) {
   setOrbBusy(Boolean(state));
