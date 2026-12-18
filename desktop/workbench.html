@@ -481,6 +481,83 @@
     }
     .chat-card .btn-slot { flex: 0 0 auto; }
 
+    .active-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin: 10px 0;
+    }
+    .active-cell {
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel-soft);
+      min-width: 0;
+    }
+    .active-cell span {
+      display: block;
+      color: var(--muted);
+      font-size: 11px;
+      margin-bottom: 3px;
+    }
+    .active-cell strong {
+      display: block;
+      font-size: 12px;
+      line-height: 1.45;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .active-cell small {
+      display: block;
+      color: var(--muted);
+      font-size: 10px;
+      margin-top: 2px;
+    }
+    .active-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 6px;
+    }
+    .prompt-brief {
+      margin-top: 6px;
+      padding: 7px 10px;
+      border-left: 3px solid #7a9cf5;
+      border-radius: 6px;
+      background: rgba(122, 156, 245, .08);
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .active-model-picker {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin: 10px 0 4px;
+      padding: 9px 10px;
+      border: 1px dashed var(--line);
+      border-radius: 10px;
+      background: var(--panel-soft);
+    }
+    .active-model-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .active-model-picker select {
+      min-width: 150px;
+      max-width: 230px;
+      padding: 6px 8px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      color: inherit;
+      font: inherit;
+      font-size: 12px;
+    }
+    .active-model-picker .hint { flex-basis: 100%; margin: 0; font-size: 11px; }
+
     @media (max-width: 720px) {
       .appbar { flex-wrap: wrap; padding: 12px 14px; }
       .appbar-actions { width: 100%; justify-content: space-between; }
@@ -506,12 +583,14 @@
     </div>
   </header>
   <nav class="tabs" role="tablist">
+    <button type="button" data-tab="active" role="tab">进行中 <span id="active-count" class="nav-count" hidden>0</span></button>
     <button type="button" data-tab="tasks" class="active" role="tab">任务</button>
     <button type="button" data-tab="pending" role="tab">待处理 <span id="pending-count" class="nav-count" hidden>0</span></button>
     <button type="button" data-tab="brief" role="tab">今日简报</button>
     <button type="button" data-tab="access" role="tab">接入设置</button>
   </nav>
   <main>
+    <section id="panel-active"></section>
     <section id="panel-tasks"></section>
     <section id="panel-pending" hidden></section>
     <section id="panel-brief" hidden></section>

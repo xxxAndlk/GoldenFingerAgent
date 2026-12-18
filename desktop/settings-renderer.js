@@ -176,6 +176,14 @@ function activeModelSignature() {
   return `${String(llm.base_url || '').replace(/\/$/, '').toLowerCase()}\u0000${llm.model || ''}`;
 }
 
+function tokenLabel(value) {
+  const n = Number(value) || 0;
+  if (!n) return '';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}K`;
+  return String(n);
+}
+
 function modelSignature(model) {
   return `${String(model.base_url || '').replace(/\/$/, '').toLowerCase()}\u0000${model.model || ''}`;
 }
@@ -238,6 +246,8 @@ function renderAgentModels(models, warnings) {
       const meta = document.createElement('small');
       const parts = [model.model, model.protocol === 'anthropic_messages' ? 'Anthropic Messages' : (model.protocol === 'responses' ? 'Responses' : 'Chat Completions')];
       if (model.source) parts.push(model.source);
+      if (model.max_context) parts.push(`上下文 ${tokenLabel(model.max_context)}`);
+      if (model.max_output) parts.push(`输出 ${tokenLabel(model.max_output)}`);
       if (model.sources && model.sources.length > 1) parts.push(`合并 ${model.sources.length} 个来源`);
       if (!model.has_key) parts.push('缺少 Key，不能切换');
       meta.textContent = parts.join(' · ');
@@ -287,6 +297,237 @@ async function loadAgentModels() {
   }
 }
 
+// ---- Agent 统一模型配置 ----
+const agentConfigList = document.querySelector('#agent-model-config-list');
+const agentConfigSummary = document.querySelector('#agent-model-config-summary');
+const agentConfigStatus = document.querySelector('#agent-model-config-status');
+const agentBulkModel = document.querySelector('#agent-bulk-model');
+const agentBulkEffort = document.querySelector('#agent-bulk-effort');
+const agentBulkContext = document.querySelector('#agent-bulk-context');
+const agentBulkOutput = document.querySelector('#agent-bulk-output');
+let agentConfigAgents = [];
+let agentConfigModels = [];
+
+function fillModelSelect(select, selected, allowDefault = true) {
+  select.textContent = '';
+  if (allowDefault) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = '沿用 Agent 自身模型';
+    select.append(option);
+  }
+  const seen = new Set();
+  for (const model of agentConfigModels) {
+    if (!model.model || seen.has(model.model)) continue;
+    seen.add(model.model);
+    const option = document.createElement('option');
+    option.value = model.model;
+    option.textContent = `${model.name || model.model} · ${model.model}`;
+    select.append(option);
+  }
+  if (selected && !seen.has(selected)) {
+    const option = document.createElement('option');
+    option.value = selected;
+    option.textContent = selected;
+    select.append(option);
+  }
+  select.value = selected || '';
+}
+
+function renderAgentModelConfig(agents, models) {
+  if (!agentConfigList) return;
+  agentConfigAgents = agents || [];
+  agentConfigModels = (models || []).filter(model => String(model.source || '').startsWith('Magpie'));
+  agentConfigList.textContent = '';
+  if (!agentConfigAgents.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-empty';
+    empty.textContent = '没有扫描到可调度的 Agent。';
+    agentConfigList.append(empty);
+    return;
+  }
+  const supported = agentConfigAgents.filter(agent => agent.support && agent.support.model).length;
+  agentConfigSummary.textContent = `${agentConfigAgents.length} 个 Agent · ${supported} 个支持统一模型`;
+  if (agentConfigStatus) {
+    agentConfigStatus.textContent = supported
+      ? `可统一配置 ${supported} 个 Agent；其它 Agent 沿用各自配置。`
+      : '当前没有支持统一模型的 Agent。';
+  }
+  if (agentBulkModel) {
+    fillModelSelect(agentBulkModel, '', true);
+    if (agentBulkModel.options[0]) agentBulkModel.options[0].textContent = '不改模型';
+  }
+  for (const agent of agentConfigAgents) {
+    const row = document.createElement('div');
+    row.className = `agent-config-row${agent.support && agent.support.model ? '' : ' unsupported'}`;
+    row.dataset.agentId = agent.agent_id;
+    row.setAttribute('role', 'listitem');
+
+    const head = document.createElement('div');
+    head.className = 'agent-config-head';
+    const name = document.createElement('strong');
+    name.textContent = agent.agent_name || agent.agent_id;
+    const meta = document.createElement('small');
+    meta.textContent = `${agent.kind || 'agent'} · ${agent.installed ? '已安装' : '未安装'}${agent.running ? ' · 运行中' : ''}`;
+    head.append(name, meta);
+
+    const modelField = document.createElement('label');
+    modelField.className = 'agent-config-field';
+    modelField.append(document.createTextNode('模型'));
+    const modelSelect = document.createElement('select');
+    modelSelect.className = 'agent-config-model';
+    fillModelSelect(modelSelect, agent.model || '', true);
+    modelSelect.disabled = !agent.support || !agent.support.model;
+    modelField.append(modelSelect);
+
+    const effortField = document.createElement('label');
+    effortField.className = 'agent-config-field';
+    effortField.append(document.createTextNode('思考强度'));
+    const effort = document.createElement('select');
+    effort.className = 'agent-config-effort';
+    [['', '默认'], ['low', 'low · 快速'], ['high', 'high · 标准'], ['max', 'max · 最深入']].forEach(([value, label]) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      effort.append(option);
+    });
+    effort.value = agent.reasoning_effort || '';
+    effort.disabled = !agent.support || !agent.support.reasoning_effort;
+    effortField.append(effort);
+
+    const contextField = document.createElement('label');
+    contextField.className = 'agent-config-field';
+    contextField.append(document.createTextNode('上下文长度'));
+    const context = document.createElement('input');
+    context.type = 'number';
+    context.className = 'agent-config-context';
+    context.min = '0';
+    context.max = '2000000';
+    context.step = '1000';
+    context.placeholder = agent.support && agent.support.max_context ? '如 1000000' : '该 Agent 不支持';
+    context.value = agent.max_context || '';
+    context.disabled = !agent.support || !agent.support.max_context;
+    contextField.append(context);
+
+    const outputField = document.createElement('label');
+    outputField.className = 'agent-config-field';
+    outputField.append(document.createTextNode('最大输出'));
+    const output = document.createElement('input');
+    output.type = 'number';
+    output.className = 'agent-config-output';
+    output.min = '0';
+    output.max = '200000';
+    output.step = '256';
+    output.placeholder = agent.support && agent.support.max_output ? '如 32000' : '该 Agent 不支持';
+    output.value = agent.max_output || '';
+    output.disabled = !agent.support || !agent.support.max_output;
+    outputField.append(output);
+
+    row.append(head, modelField, effortField, contextField, outputField);
+    if (!agent.support || !agent.support.model) {
+      const note = document.createElement('div');
+      note.className = 'agent-config-note';
+      note.textContent = '该 Agent 通过应用内配置使用模型；金手指不会改写它的全局设置，任务页仍会展示实际执行信息。';
+      row.append(note);
+    }
+    agentConfigList.append(row);
+  }
+}
+
+async function loadAgentModelConfig() {
+  if (!agentConfigList) return;
+  if (agentConfigStatus) agentConfigStatus.textContent = '正在读取 Agent 统一配置…';
+  try {
+    const [config, models] = await Promise.all([
+      api.getAgentModelConfig(),
+      api.getAgentModels(),
+    ]);
+    renderAgentModelConfig(config.agents || [], models.models || []);
+  } catch (error) {
+    if (agentConfigStatus) agentConfigStatus.textContent = `读取失败：${error.message}`;
+  }
+}
+
+if (document.querySelector('#agent-bulk-apply')) {
+  document.querySelector('#agent-bulk-apply').addEventListener('click', () => {
+    const model = agentBulkModel ? agentBulkModel.value : '';
+    const effort = agentBulkEffort ? agentBulkEffort.value : '';
+    const context = Number(agentBulkContext && agentBulkContext.value) || 0;
+    const output = Number(agentBulkOutput && agentBulkOutput.value) || 0;
+    for (const row of agentConfigList.querySelectorAll('.agent-config-row')) {
+      const agent = agentConfigAgents.find(item => item.agent_id === row.dataset.agentId);
+      if (!agent || !agent.support) continue;
+      const modelSelect = row.querySelector('.agent-config-model');
+      const effortSelect = row.querySelector('.agent-config-effort');
+      const contextInput = row.querySelector('.agent-config-context');
+      const outputInput = row.querySelector('.agent-config-output');
+      if (model && agent.support.model) modelSelect.value = model;
+      if (effort && agent.support.reasoning_effort) effortSelect.value = effort;
+      if (context && agent.support.max_context) contextInput.value = context;
+      if (output && agent.support.max_output) outputInput.value = output;
+    }
+    if (agentConfigStatus) agentConfigStatus.textContent = '已套用到各 Agent 支持项，尚未保存。';
+  });
+}
+
+async function saveAgentModelConfigFromUI() {
+  const button = document.querySelector('#save-agent-model-config');
+  button.disabled = true;
+  if (agentConfigStatus) agentConfigStatus.textContent = '正在保存…';
+  const items = [];
+  for (const row of agentConfigList.querySelectorAll('.agent-config-row')) {
+    const agent = agentConfigAgents.find(item => item.agent_id === row.dataset.agentId);
+    if (!agent) continue;
+    items.push({
+      agent_id: agent.agent_id,
+      model: row.querySelector('.agent-config-model').value,
+      reasoning_effort: row.querySelector('.agent-config-effort').value,
+      max_context: Number(row.querySelector('.agent-config-context').value) || 0,
+      max_output: Number(row.querySelector('.agent-config-output').value) || 0,
+    });
+  }
+  try {
+    const result = await api.saveAgentModelConfig(items);
+    renderAgentModelConfig(result.agents || [], agentConfigModels);
+    if (agentConfigStatus) agentConfigStatus.textContent = '已保存；下次派发任务时按此配置执行。';
+    return true;
+  } catch (error) {
+    if (agentConfigStatus) agentConfigStatus.textContent = `保存失败：${error.message}`;
+    return false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+if (document.querySelector('#save-agent-model-config')) {
+  document.querySelector('#save-agent-model-config').addEventListener('click', saveAgentModelConfigFromUI);
+}
+
+if (document.querySelector('#apply-agent-model-config')) {
+  document.querySelector('#apply-agent-model-config').addEventListener('click', async () => {
+    if (!window.confirm('会把当前模型写入 Claude Code / Pi / Codex 的本机配置；思考强度和上下文仍在金手指派发时生效。继续？')) return;
+    const saved = await saveAgentModelConfigFromUI();
+    if (!saved) return;
+    const button = document.querySelector('#apply-agent-model-config');
+    button.disabled = true;
+    if (agentConfigStatus) agentConfigStatus.textContent = '正在写入本机 Agent 配置…';
+    try {
+      const result = await api.applyAgentModelConfig();
+      const ok = (result.applied || []).length;
+      const failed = (result.failed || []).length;
+      if (agentConfigStatus) {
+        agentConfigStatus.textContent = failed
+          ? `已写入 ${ok} 个，失败 ${failed} 个：${(result.failed || []).map(item => item.agent_id + '：' + item.error).join('；')}`
+          : `已写入 ${ok} 个 Agent 的本机配置；思考强度和上下文仍在派发时生效。`;
+      }
+    } catch (error) {
+      if (agentConfigStatus) agentConfigStatus.textContent = `写入失败：${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 // replaceEnvelope 用服务端返回的完整设置刷新整个设置页。
 function replaceEnvelope(envelope) {
   activeEnvelope = envelope;
@@ -321,6 +562,7 @@ async function loadSettings() {
   try {
     replaceEnvelope(await api.getSettings());
     loadAgentModels();
+    loadAgentModelConfig();
   } catch (error) {
     modelSummary.textContent = `读取失败：${error.message}`;
     // 退回旧接口，至少保证当前模型可编辑。
@@ -369,7 +611,10 @@ modelForm.addEventListener('submit', async event => {
 document.querySelector('#model-new').addEventListener('click', () => {
   openEditor();
 });
-if (agentModelRefresh) agentModelRefresh.addEventListener('click', loadAgentModels);
+if (agentModelRefresh) agentModelRefresh.addEventListener('click', () => {
+  loadAgentModels();
+  loadAgentModelConfig();
+});
 
 document.querySelector('#model-editor-cancel').addEventListener('click', () => {
   closeEditor();

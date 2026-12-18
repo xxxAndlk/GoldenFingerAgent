@@ -65,6 +65,14 @@ type CreateInput struct {
 	// 与 Worker 内部会话分开保存，避免把外部 session 当成 chat_session。
 	ExternalAgentID   string
 	ExternalSessionID string
+	// Model/ReasoningEffort/MaxContext/MaxOutput 是任务级模型覆盖；
+	// 为空表示沿用金手指当前模型。
+	Model           string
+	ReasoningEffort string
+	MaxContext      int
+	MaxOutput       int
+	// PromptBrief 是短提示词简介，用于任务列表和 Worker 上下文。
+	PromptBrief string
 }
 
 type MessageResult struct {
@@ -130,6 +138,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		idempotencyKey = "task:" + uuid.NewString()
 	}
 	now := s.now()
+	brief := strings.TrimSpace(in.PromptBrief)
+	if brief == "" {
+		brief = truncate(strings.Join(strings.Fields(goal), " "), 120)
+	}
+	effort, err := normalizeTaskEffort(in.ReasoningEffort)
+	if err != nil {
+		return nil, err
+	}
 	task := &store.WorkTask{
 		OwnerUserID: ownerID, Title: title, Goal: goal,
 		CompletionCriteria: strings.TrimSpace(in.CompletionCriteria),
@@ -138,6 +154,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		CurrentSessionID:  strings.TrimSpace(in.SessionID),
 		ExternalAgentID:   strings.TrimSpace(in.ExternalAgentID),
 		ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
+		Model:             strings.TrimSpace(in.Model),
+		ReasoningEffort:   effort,
+		MaxContext:        nonNegative(in.MaxContext),
+		MaxOutput:         nonNegative(in.MaxOutput),
+		PromptBrief:       truncate(brief, 240),
 		IdempotencyKey:    idempotencyKey, CreatedAt: now, UpdatedAt: now,
 	}
 	var job *store.AgentJob
@@ -181,6 +202,76 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*store.WorkTask, 
 		s.enqueue(ctx, ownerID, task.ID, job.ID)
 	}
 	return task, nil
+}
+
+// SetModel 更新任务的执行模型。切换只影响后续执行段；运行中的执行段不会
+// 热替换已经发出的模型请求。expectedVersion 为空时使用当前版本。
+func (s *Service) SetModel(ctx context.Context, ownerID, taskID string, expectedVersion *int,
+	model, effort string, maxContext, maxOutput int) (*store.WorkTask, error) {
+	ownerID, taskID = strings.TrimSpace(ownerID), strings.TrimSpace(taskID)
+	if ownerID == "" || taskID == "" {
+		return nil, fmt.Errorf("%w: owner/task required", ErrInvalid)
+	}
+	model = strings.TrimSpace(model)
+	if model != "" && !strings.Contains(model, "/") {
+		return nil, fmt.Errorf("%w: 模型必须是 provider/model", ErrInvalid)
+	}
+	effort, err := normalizeTaskEffort(effort)
+	if err != nil {
+		return nil, err
+	}
+	repos := store.NewRepos(s.DB)
+	task, err := repos.WorkTasks.Get(ctx, ownerID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Status == store.WorkTaskCompleted || task.Status == store.WorkTaskCancelled {
+		return nil, fmt.Errorf("%w: 已结束任务不能换模型", ErrInvalid)
+	}
+	version := task.Version
+	if expectedVersion != nil {
+		version = *expectedVersion
+	}
+	now := s.now()
+	changed, err := repos.WorkTasks.SetModel(ctx, ownerID, taskID, version, model, effort,
+		nonNegative(maxContext), nonNegative(maxOutput), now)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return nil, fmt.Errorf("%w: 任务已被修改，请刷新后再试", ErrConflict)
+	}
+	if task.CurrentJobID != "" {
+		_ = repos.AgentJobs.SetModelOptions(ctx, ownerID, task.CurrentJobID, model, effort,
+			nonNegative(maxContext), nonNegative(maxOutput), now)
+	}
+	updated, err := repos.WorkTasks.Get(ctx, ownerID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	_ = appendTaskEvent(ctx, repos, ownerID, "task.model_changed", updated, map[string]any{
+		"model": model, "reasoning_effort": effort,
+		"max_context": nonNegative(maxContext), "max_output": nonNegative(maxOutput),
+	})
+	return updated, nil
+}
+
+func normalizeTaskEffort(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "default":
+		return "", nil
+	case "low", "high", "max":
+		return strings.ToLower(strings.TrimSpace(value)), nil
+	default:
+		return "", fmt.Errorf("%w: 思考强度必须是 low/high/max", ErrInvalid)
+	}
+}
+
+func nonNegative(value int) int {
+	if value < 0 {
+		return 0
+	}
+	return value
 }
 
 // BackfillExternalSessions 把旧版本登记任务 Goal 里的 Agent/Session ID
@@ -899,6 +990,8 @@ func createJobTx(ctx context.Context, repos *store.Repos, task *store.WorkTask, 
 		Task: truncate(goal, 12000), Status: store.AgentJobQueued,
 		IdempotencyKey: idempotencyKey, ThreadID: threadID, ParentTriggerID: triggerID,
 		SessionID: sessionID, Profile: task.Profile, Priority: task.Priority,
+		Model: task.Model, ReasoningEffort: task.ReasoningEffort,
+		MaxContext: task.MaxContext, MaxOutput: task.MaxOutput,
 		WorkTaskID: task.ID, JobRole: store.AgentJobRolePrimary, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := repos.AgentJobs.Create(ctx, job); err != nil {

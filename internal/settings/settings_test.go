@@ -84,3 +84,25 @@ func TestExternalJSONEditHotReloadsAndInvalidEditKeepsLastValid(t *testing.T) {
 		t.Fatalf("invalid edit replaced config=%+v", got)
 	}
 }
+
+func TestSaveAndReadAgentModels(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []AgentModelConfig{
+		{AgentID: "claude-code", Model: "magpie/one", ReasoningEffort: "high", MaxContext: 1000000, MaxOutput: 32000},
+		{AgentID: "pi", Model: "magpie/two", ReasoningEffort: "max"},
+	}
+	if err := s.SaveAgentModels(items); err != nil {
+		t.Fatal(err)
+	}
+	got := s.AgentModels()
+	if len(got) != 2 || got[0].AgentID != "claude-code" || got[1].Model != "magpie/two" {
+		t.Fatalf("agent models=%+v", got)
+	}
+	if item, ok := s.AgentModel("pi"); !ok || item.ReasoningEffort != "max" {
+		t.Fatalf("lookup=%+v ok=%v", item, ok)
+	}
+}

@@ -51,9 +51,13 @@ func (m *Manager) taskWithShare(task string, selection agentshare.Selection) str
 }
 
 func (m *Manager) invokeCLIWithShare(ctx context.Context, agent Agent, entry catalogEntry, task, workDir, sessionID, model string, selection agentshare.Selection) (Invocation, error) {
+	return m.invokeCLIWithOptions(ctx, agent, entry, task, workDir, sessionID, ModelOptions{Model: model}, selection)
+}
+
+func (m *Manager) invokeCLIWithOptions(ctx context.Context, agent Agent, entry catalogEntry, task, workDir, sessionID string, opts ModelOptions, selection agentshare.Selection) (Invocation, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	args, cleanup, err := m.prepareCLIArgs(entry, task, selection, model)
+	args, cleanup, err := m.prepareCLIArgsWithOptions(entry, task, selection, opts)
 	if err != nil {
 		return Invocation{}, err
 	}
@@ -84,7 +88,10 @@ func (m *Manager) invokeCLIWithShare(ctx context.Context, agent Agent, entry cat
 	if result.TaskID == "" {
 		result.TaskID = result.SessionID
 	}
-	result.Model = strings.TrimSpace(model)
+	result.Model = opts.Model
+	result.ReasoningEffort = opts.ReasoningEffort
+	result.MaxContext = opts.MaxContext
+	result.MaxOutput = opts.MaxOutput
 	return result, nil
 }
 
@@ -106,6 +113,10 @@ func sessionCLIArgs(agentID, sessionID string, resume bool, args []string) []str
 }
 
 func (m *Manager) prepareCLIArgs(entry catalogEntry, task string, selection agentshare.Selection, model string) ([]string, func(), error) {
+	return m.prepareCLIArgsWithOptions(entry, task, selection, ModelOptions{Model: model})
+}
+
+func (m *Manager) prepareCLIArgsWithOptions(entry catalogEntry, task string, selection agentshare.Selection, opts ModelOptions) ([]string, func(), error) {
 	var skills []agentshare.Skill
 	var servers []agentshare.MCPServer
 	if m.Shared != nil {
@@ -113,7 +124,7 @@ func (m *Manager) prepareCLIArgs(entry catalogEntry, task string, selection agen
 		servers = m.Shared.MCPByID(selection.MCPServers)
 	}
 	if len(skills) == 0 && len(servers) == 0 {
-		return cliModelArgs(entry, cliCommandArgs(entry, task), model), nil, nil
+		return modelArgs(entry, cliCommandArgs(entry, task), opts), nil, nil
 	}
 	dir, err := os.MkdirTemp("", "gfa-agent-share-")
 	if err != nil {
@@ -184,7 +195,7 @@ func (m *Manager) prepareCLIArgs(entry catalogEntry, task string, selection agen
 	}
 	args := append([]string{}, base...)
 	args = append(args, extra...)
-	args = cliModelArgs(entry, args, model)
+	args = modelArgs(entry, args, opts)
 	args = append(args, task)
 	return args, cleanup, nil
 }
@@ -192,18 +203,7 @@ func (m *Manager) prepareCLIArgs(entry catalogEntry, task string, selection agen
 // cliModelArgs 只给支持按次指定模型的 CLI 加参数；未知 Agent 不猜参数，
 // 保留它自己的配置，避免把某个模型的参数误传给不兼容的命令。
 func cliModelArgs(entry catalogEntry, args []string, model string) []string {
-	model = strings.TrimSpace(model)
-	if model == "" {
-		return args
-	}
-	switch entry.id {
-	case "claude-code", "pi":
-		return append(args, "--model", model)
-	case "codex":
-		return append(args, "-m", model)
-	default:
-		return args
-	}
+	return modelArgs(entry, args, ModelOptions{Model: model})
 }
 
 func writeTemp(path, content string) error {

@@ -56,6 +56,11 @@ func (s *Server) handleCreateWorkTask(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey     string `json:"idempotency_key"`
 		Status             string `json:"status"`
 		Start              *bool  `json:"start"`
+		Model              string `json:"model"`
+		ReasoningEffort    string `json:"reasoning_effort"`
+		MaxContext         int    `json:"max_context"`
+		MaxOutput          int    `json:"max_output"`
+		PromptBrief        string `json:"prompt_brief"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeError(w, 400, "bad request body")
@@ -65,11 +70,46 @@ func (s *Server) handleCreateWorkTask(w http.ResponseWriter, r *http.Request) {
 	if req.Start != nil {
 		start = *req.Start
 	}
+	// 创建时也可以带初始任务模型；只接受 Magpie 当前启用的模型。
+	if model := strings.TrimSpace(req.Model); model != "" {
+		if s.Agents == nil || s.Agents.Magpie == nil {
+			writeError(w, http.StatusServiceUnavailable, "Magpie 未配置")
+			return
+		}
+		if status := s.Agents.Magpie.Status(r.Context()); !status.Available {
+			writeError(w, http.StatusServiceUnavailable, "Magpie 网关不可用，无法确认模型")
+			return
+		}
+		models, modelErr := s.Agents.Magpie.Models(r.Context())
+		if modelErr != nil {
+			writeWorkTaskError(w, modelErr)
+			return
+		}
+		found := false
+		for _, item := range models {
+			if item.ID == model {
+				found = true
+				if req.MaxContext <= 0 {
+					req.MaxContext = item.ContextWindow
+				}
+				if req.MaxOutput <= 0 {
+					req.MaxOutput = item.MaxOutput
+				}
+				break
+			}
+		}
+		if !found {
+			writeError(w, http.StatusConflict, fmt.Sprintf("Magpie 当前没有启用模型 %s", model))
+			return
+		}
+	}
 	task, err := s.Tasks.Create(r.Context(), worktask.CreateInput{
 		OwnerID: u.ID, Title: req.Title, Goal: req.Goal,
 		CompletionCriteria: req.CompletionCriteria, Priority: req.Priority,
 		Profile: req.Profile, SourceTriggerID: req.SourceTriggerID, ThreadID: req.ThreadID,
 		IdempotencyKey: req.IdempotencyKey, Status: req.Status, Start: start, CreatedBy: u.ID,
+		Model: req.Model, ReasoningEffort: req.ReasoningEffort,
+		MaxContext: req.MaxContext, MaxOutput: req.MaxOutput, PromptBrief: req.PromptBrief,
 	})
 	if err != nil {
 		writeWorkTaskError(w, err)
@@ -113,6 +153,70 @@ func (s *Server) handleGetWorkTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, detail)
+}
+
+// POST /api/work-tasks/{id}/model
+// 任务进行中按当前完成阶段换模型。只接受 Magpie 当前启用的模型；
+// 运行中的执行段不会热替换，下一执行段使用新模型。
+func (s *Server) handleSetWorkTaskModel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkTasks(w) {
+		return
+	}
+	u := s.currentUser(w, r)
+	if u == nil {
+		return
+	}
+	var req struct {
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		MaxContext      int    `json:"max_context"`
+		MaxOutput       int    `json:"max_output"`
+		ExpectedVersion *int   `json:"expected_version"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request body")
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model != "" {
+		if s.Agents == nil || s.Agents.Magpie == nil {
+			writeError(w, http.StatusServiceUnavailable, "Magpie 未配置")
+			return
+		}
+		if status := s.Agents.Magpie.Status(r.Context()); !status.Available {
+			writeError(w, http.StatusServiceUnavailable, "Magpie 网关不可用，无法确认模型")
+			return
+		}
+		models, err := s.Agents.Magpie.Models(r.Context())
+		if err != nil {
+			writeWorkTaskError(w, err)
+			return
+		}
+		found := false
+		for _, item := range models {
+			if item.ID == model {
+				found = true
+				if req.MaxContext <= 0 {
+					req.MaxContext = item.ContextWindow
+				}
+				if req.MaxOutput <= 0 {
+					req.MaxOutput = item.MaxOutput
+				}
+				break
+			}
+		}
+		if !found {
+			writeError(w, http.StatusConflict, fmt.Sprintf("Magpie 当前没有启用模型 %s", model))
+			return
+		}
+	}
+	task, err := s.Tasks.SetModel(r.Context(), u.ID, r.PathValue("id"), req.ExpectedVersion,
+		model, req.ReasoningEffort, req.MaxContext, req.MaxOutput)
+	if err != nil {
+		writeWorkTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
 // POST /api/work-tasks/{id}/messages

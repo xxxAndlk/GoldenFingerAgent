@@ -2,7 +2,8 @@
 
 const api = window.desktopAssistant;
 const state = {
-  tab: 'tasks', workTasks: [], taskDetail: null, taskEvents: [], busyTask: '',
+  tab: 'tasks', board: [], boardError: '', workTasks: [], taskDetail: null, taskEvents: [], busyTask: '',
+  magpieModels: [], modelsLoading: false, modelsLoaded: false, modelsError: '',
   outbox: [], brief: null, briefError: '', briefHistory: [],
   channels: null, email: null, webSites: [], webStatus: {}, webError: '',
   health: null, wechatChats: [], wechatQuery: '', wechatPreview: null, wechatError: '',
@@ -12,6 +13,7 @@ let eventRefresh = null;
 
 const statusEl = document.getElementById('status');
 const panels = {
+  active: document.getElementById('panel-active'),
   tasks: document.getElementById('panel-tasks'),
   pending: document.getElementById('panel-pending'),
   brief: document.getElementById('panel-brief'),
@@ -21,6 +23,7 @@ const channelPanel = document.getElementById('panel-channels');
 const webPanel = document.getElementById('panel-web');
 const healthPanel = document.getElementById('panel-health');
 const pendingCountEl = document.getElementById('pending-count');
+const activeCountEl = document.getElementById('active-count');
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -157,6 +160,7 @@ function taskCard(task, detail) {
   head.append(el('h3', '', task.title || '长期任务'), statusBadge(task));
   root.append(head);
   root.append(el('div', 'meta', `更新 ${new Date(task.updated_at).toLocaleString()} · ${task.profile || 'read'}`));
+  if (task.prompt_brief) root.append(el('div', 'prompt-brief', `提示词：${task.prompt_brief}`));
 
   const lines = [];
   if (task.goal) lines.push(task.goal);
@@ -277,6 +281,8 @@ function renderTaskDetail(detail, events) {
   const wrap = el('div', 'task-detail');
   const task = detail.task;
   const terminal = ['completed', 'cancelled'].includes(task.status);
+  if (task.prompt_brief) wrap.append(el('div', 'prompt-brief', `提示词简介：${task.prompt_brief}`));
+  if (!terminal) wrap.append(activeModelPicker(task));
 
   wrap.append(el('h2', '', '最近进展'));
   if (detail.live_state) {
@@ -436,8 +442,13 @@ function renderTaskDetail(detail, events) {
   if (detail.jobs && detail.jobs.length) {
     advancedBody.append(el('h2', '', '执行段'));
     detail.jobs.slice(0, 8).forEach(job => {
+      const options = [
+        job.model ? `模型 ${job.model}` : '',
+        job.reasoning_effort ? `思考 ${job.reasoning_effort}` : '',
+        job.max_context ? `上下文 ${formatTokens(job.max_context)}` : '',
+      ].filter(Boolean).join(' · ');
       advancedBody.append(el('div', 'body',
-        `${job.status} · ${job.id.slice(0, 8)} · ${job.result_summary || job.error || job.task}`));
+        `${job.status} · ${job.agent_id || ''} · ${job.id.slice(0, 8)}${options ? ' · ' + options : ''} · ${job.result_summary || job.error || job.task}`));
     });
   }
 
@@ -463,6 +474,207 @@ async function loadTaskDetail(taskId, force) {
     state.busyTask = '';
     render();
   }
+}
+
+function shortID(value, length = 8) {
+  const text = String(value || '');
+  return text.length > length ? text.slice(0, length) + '…' : text;
+}
+
+function formatTokens(value) {
+  const n = Number(value) || 0;
+  if (!n) return '默认';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}K`;
+  return String(n);
+}
+
+function effortText(value) {
+  if (value === 'low') return 'low · 快速';
+  if (value === 'max') return 'max · 最深入';
+  if (value === 'high') return 'high · 标准';
+  return value || '默认';
+}
+
+function elapsedText(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  if (total < 60) return `${total} 秒`;
+  if (total < 3600) return `${Math.floor(total / 60)} 分钟`;
+  return `${Math.floor(total / 3600)} 小时 ${Math.floor((total % 3600) / 60)} 分钟`;
+}
+
+function activeCell(label, value, detail = '') {
+  const cell = el('div', 'active-cell');
+  cell.append(el('span', '', label), el('strong', '', value || '—'));
+  if (detail) cell.append(el('small', '', detail));
+  return cell;
+}
+
+function taskModelLabel(model) {
+  const name = model.name || model.model || '模型';
+  const context = formatTokens(model.max_context || model.context_window || 0);
+  return `${name} · ${context}`;
+}
+
+async function loadTaskModels(force = false) {
+  if (!api.getAgentModels || state.modelsLoading) return;
+  if (!force && (state.modelsLoaded || state.magpieModels.length)) return;
+  state.modelsLoading = true;
+  try {
+    const data = await api.getAgentModels();
+    state.magpieModels = (data.models || [])
+      .filter(model => String(model.source || '').startsWith('Magpie'))
+      .map(model => ({
+        ...model,
+        model: String(model.model || ''),
+        max_context: Number(model.max_context) || 0,
+        max_output: Number(model.max_output) || 0,
+      }))
+      .filter(model => model.model);
+    state.modelsError = state.magpieModels.length ? '' : '没有扫描到 Magpie 模型；请先在设置里确认模型网关。';
+  } catch (error) {
+    state.modelsError = `模型列表读取失败：${error.message}`;
+  } finally {
+    state.modelsLoading = false;
+    state.modelsLoaded = true;
+    if (state.tab === 'active') render();
+  }
+}
+
+function activeModelPicker(task) {
+  const wrap = el('div', 'active-model-picker');
+  const stage = task.stage || task.work_state || taskStatus(task.status);
+  const label = el('span', 'active-model-label', `按任务阶段换模型 · 当前：${stage}`);
+  const select = el('select', 'active-model-select');
+  const empty = el('option', '', '沿用当前配置');
+  empty.value = '';
+  select.append(empty);
+  for (const model of state.magpieModels) {
+    const option = el('option', '', taskModelLabel(model));
+    option.value = model.model;
+    select.append(option);
+  }
+  if (task.model) {
+    // 当前模型可能来自旧任务/已撤回模型；保留一个占位项，避免选择框显示错误。
+    if (!state.magpieModels.some(model => model.model === task.model)) {
+      const option = el('option', '', `${task.model}（当前）`);
+      option.value = task.model;
+      select.append(option);
+    }
+    select.value = task.model;
+  }
+  const effort = el('select', 'active-model-effort');
+  [['', '思考默认'], ['low', 'low'], ['high', 'high'], ['max', 'max']].forEach(([value, text]) => {
+    const option = el('option', '', text);
+    option.value = value;
+    effort.append(option);
+  });
+  effort.value = task.reasoning_effort || '';
+  const use = el('button', 'secondary-button', '使用');
+  use.type = 'button';
+  use.title = '下一执行段使用这个模型；正在执行的这一段不会热替换';
+  use.addEventListener('click', async () => {
+    if (!select.value && !task.model && !effort.value) {
+      setStatus('请选择一个模型，或先到设置页扫描 Magpie 模型。', 'error');
+      return;
+    }
+    use.disabled = true;
+    use.textContent = '切换中…';
+    const picked = state.magpieModels.find(model => model.model === select.value);
+    try {
+      await api.setWorkTaskModel(task.id, {
+        model: select.value,
+        reasoning_effort: effort.value,
+        max_context: picked ? picked.max_context : 0,
+        max_output: picked ? picked.max_output : 0,
+        expected_version: task.version,
+      });
+      setStatus(`任务模型已切换为「${picked ? (picked.name || picked.model) : (select.value || '默认模型')}」；下一执行段生效。`, 'ok');
+      await refresh();
+    } catch (error) {
+      setStatus(`换模型失败：${error.message}`, 'error');
+      use.disabled = false;
+      use.textContent = '使用';
+    }
+  });
+  wrap.append(label, select, effort, use);
+  if (state.modelsLoading) wrap.append(el('span', 'hint', '正在读取 Magpie 模型…'));
+  else if (state.modelsError) {
+    const retry = el('button', 'link-button', '重新读取');
+    retry.type = 'button';
+    retry.addEventListener('click', () => loadTaskModels(true));
+    wrap.append(el('span', 'hint', state.modelsError), retry);
+  } else if (!state.magpieModels.length) wrap.append(el('span', 'hint', '暂无 Magpie 模型'));
+  else wrap.append(el('span', 'hint', '选择后点「使用」，下一执行段生效'));
+  return wrap;
+}
+
+function renderActive() {
+  const panel = panels.active;
+  panel.replaceChildren();
+  panel.append(el('div', 'hint', '进行中任务展示实际执行 Agent、会话、模型、思考强度与上下文；状态每 20 秒自动刷新。'));
+  if (state.boardError) {
+    panel.append(el('div', 'hint', `读取失败：${state.boardError}`));
+  }
+  const tasks = state.board || [];
+  if (!state.magpieModels.length && !state.modelsError) loadTaskModels();
+  if (!tasks.length) {
+    panel.append(el('div', 'empty', '现在没有进行中的任务。到「任务」页新建一个，或在工作台等待任务开始。'));
+    activeCountEl.hidden = true;
+    loadTaskModels();
+    return;
+  }
+  activeCountEl.hidden = false;
+  activeCountEl.textContent = String(tasks.length);
+  panel.append(el('h2', '', `正在工作 · ${tasks.length}`));
+  tasks.forEach(task => {
+    const root = el('article', 'card task-card');
+    const head = el('div', 'task-head');
+    head.append(el('h3', '', task.title || '未命名任务'), el('span', `badge ${statusClass(task.status) || 'running'}`, task.work_state || taskStatus(task)));
+    root.append(head);
+    root.append(el('div', 'meta', `更新 ${new Date(task.updated_at).toLocaleString()} · ${task.profile || 'read'}${task.job_status ? ' · 执行段 ' + task.job_status : ''}`));
+
+    const grid = el('div', 'active-grid');
+    grid.append(activeCell('Agent', task.agent_name || task.agent_id || '金手指 Worker', task.agent_id));
+    grid.append(activeCell('会话', task.session_id ? shortID(task.session_id, 12) : '尚未创建',
+      task.session_type === 'worker' ? '金手指 Worker 会话' : (task.session_type === 'external' ? '外部 Agent 会话' : '等待绑定')));
+    grid.append(activeCell('模型', task.model || '默认模型', task.model ? '本次执行' : '沿用 Agent 配置'));
+    grid.append(activeCell('思考强度', effortText(task.reasoning_effort)));
+    grid.append(activeCell('上下文', formatTokens(task.max_context), task.max_context ? 'tokens' : '模型默认'));
+    grid.append(activeCell('最大输出', formatTokens(task.max_output), task.max_output ? 'tokens' : '模型默认'));
+    grid.append(activeCell('完成阶段', task.stage || task.work_state || taskStatus(task.status), '可按阶段换模型'));
+    root.append(grid);
+    if (task.prompt_brief) root.append(el('div', 'prompt-brief', `提示词简介：${task.prompt_brief}`));
+    root.append(activeModelPicker(task));
+
+    const stateLine = el('div', 'active-state');
+    stateLine.append(el('span', '', `工作状态：${task.work_state || taskStatus(task)}`));
+    stateLine.append(el('span', '', `已持续 ${elapsedText(task.elapsed_seconds)}`));
+    if (task.heartbeat_at) stateLine.append(el('span', '', `心跳 ${new Date(task.heartbeat_at).toLocaleTimeString()}`));
+    root.append(stateLine);
+    const lines = [];
+    if (task.stage) lines.push(`阶段：${task.stage}`);
+    if (task.summary) lines.push(`进展：${task.summary}`);
+    if (task.next_action) lines.push(`下一步：${task.next_action}`);
+    if (task.waiting_kind && task.waiting_kind !== 'none') lines.push(`等待：${task.waiting_kind}`);
+    if (lines.length) root.append(el('div', 'body', lines.join('\n')));
+
+    const actions = el('div', 'actions');
+    actions.append(actionButton('查看任务详情', async () => {
+      state.tab = 'tasks';
+      await loadTaskDetail(task.id, true);
+    }, 'secondary'));
+    if (task.session_id && task.session_type === 'worker') {
+      actions.append(actionButton('查看 Worker 对话', async () => {
+        await api.openConversation(task.session_id, task.title || 'Worker 会话', {
+          kind: 'worker', task_id: task.id, status: task.status,
+          can_message: task.status !== 'completed' && task.status !== 'cancelled',
+        });
+      }, 'secondary'));
+    }
+    root.append(actions);
+    panel.append(root);
+  });
 }
 
 function renderPending() {
@@ -521,6 +733,9 @@ function renderTasks() {
   const criteria = el('input');
   criteria.type = 'text';
   criteria.placeholder = '完成标准（可选）';
+  const promptBrief = el('input');
+  promptBrief.type = 'text';
+  promptBrief.placeholder = '提示词简介（可选，显示在任务列表）';
   const profile = el('select');
   [['read', '只查看，不改文件'], ['internal', '可以在工作目录里整理和写文件'], ['external', '可以准备对外草稿（不会自动发送）']].forEach(([value, label]) => {
     const option = el('option', '', label);
@@ -529,7 +744,7 @@ function renderTasks() {
   });
   const advanced = el('details', 'fold compact');
   advanced.append(foldSummary('高级设置'));
-  advanced.append(title, criteria, profile);
+  advanced.append(title, criteria, promptBrief, profile);
   const create = actionButton('开始执行', async () => {
     const goalText = goal.value.trim();
     if (!goalText) throw new Error('请先写一下要做什么');
@@ -538,12 +753,13 @@ function renderTasks() {
       '新的长期任务';
     const result = await api.createWorkTask({
       title: titleText, goal: goalText,
-      completion_criteria: criteria.value.trim(), profile: profile.value,
-      start: true,
+      completion_criteria: criteria.value.trim(), prompt_brief: promptBrief.value.trim(),
+      profile: profile.value, start: true,
     });
     title.value = '';
     goal.value = '';
     criteria.value = '';
+    promptBrief.value = '';
     setStatus('任务已创建，管家会开始处理', 'ok');
     if (result && result.task) await loadTaskDetail(result.task.id, true);
   });
@@ -1162,7 +1378,8 @@ function render() {
     button.classList.toggle('active', button.dataset.tab === state.tab);
   });
   Object.entries(panels).forEach(([name, panel]) => { panel.hidden = name !== state.tab; });
-  if (state.tab === 'tasks') renderTasks();
+  if (state.tab === 'active') renderActive();
+  else if (state.tab === 'tasks') renderTasks();
   else if (state.tab === 'pending') renderPending();
   else if (state.tab === 'brief') renderBrief();
   else if (state.tab === 'access') renderAccess();
@@ -1180,6 +1397,7 @@ async function refresh() {
       api.listWebSites(),
       api.connectorHealth ? api.connectorHealth() : Promise.reject(new Error('连接器健康接口不可用')),
       api.listBriefs ? api.listBriefs(30) : Promise.reject(new Error('简报历史接口不可用')),
+      api.workTaskBoard ? api.workTaskBoard() : Promise.reject(new Error('进行中任务接口不可用')),
     ]);
     if (results[0].status === 'fulfilled') state.workTasks = results[0].value.tasks || [];
     if (results[1].status === 'fulfilled') state.outbox = results[1].value.outbox || [];
@@ -1207,6 +1425,17 @@ async function refresh() {
     }
     if (results[6] && results[6].status === 'fulfilled') state.health = results[6].value;
     if (results[7] && results[7].status === 'fulfilled') state.briefHistory = results[7].value.briefs || [];
+    if (results[8] && results[8].status === 'fulfilled') {
+      state.board = results[8].value.tasks || [];
+      state.boardError = '';
+    } else {
+      state.board = [];
+      state.boardError = results[8] ? (results[8].reason?.message || '') : '';
+    }
+    if (activeCountEl) {
+      activeCountEl.hidden = !state.board.length;
+      activeCountEl.textContent = String(state.board.length);
+    }
     if (state.taskDetail) {
       try {
         const detail = await api.getWorkTask(state.taskDetail.task.id);
@@ -1247,6 +1476,7 @@ if (api.onAgentEvent) {
   });
 }
 
+loadTaskModels();
 api.listWorkTasks('', 100)
   .then(() => { setStatus('已连接', 'ok'); })
   .catch(error => { setStatus(`未连接：${error.message}`, 'error'); });

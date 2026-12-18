@@ -119,8 +119,13 @@ func (d *Dispatcher) submitWithShare(ctx context.Context, ownerID, agentID, task
 		return nil, errors.New("幂等键不能超过 200 字符")
 	}
 	now := time.Now()
+	opts := ModelOptions{Model: model}
+	if d.Manager != nil {
+		opts = d.Manager.modelOptions(agentID, opts)
+	}
 	job := &store.AgentJob{ID: uuid.NewString(), OwnerUserID: ownerID, AgentID: agentID,
-		Model: strings.TrimSpace(model), Task: task,
+		Model: opts.Model, ReasoningEffort: opts.ReasoningEffort,
+		MaxContext: opts.MaxContext, MaxOutput: opts.MaxOutput, Task: task,
 		WorkDir: resolvedWorkDir, Status: store.AgentJobQueued, IdempotencyKey: idempotencyKey, CreatedAt: now, UpdatedAt: now}
 	err = d.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		repos := store.NewRepos(tx)
@@ -270,11 +275,14 @@ func (d *Dispatcher) runNext() error {
 	}
 	var invocation Invocation
 	var runErr error
+	opts := ModelOptions{Model: job.Model, ReasoningEffort: job.ReasoningEffort,
+		MaxContext: job.MaxContext, MaxOutput: job.MaxOutput}
 	if d.Delegate != nil {
 		invocation, runErr = delegate(ctx, job.AgentID, job.Task, job.WorkDir)
-	} else if !share.Empty() || externalSessionID != "" || job.Model != "" {
-		invocation, runErr = d.Manager.DelegateAtWithSessionModel(ctx, job.AgentID, job.Task, job.WorkDir,
-			externalSessionID, job.Model, agentshare.Selection{Skills: share.Skills, MCPServers: share.MCPServers})
+	} else if !share.Empty() || externalSessionID != "" || opts.Model != "" ||
+		opts.ReasoningEffort != "" || opts.MaxContext > 0 || opts.MaxOutput > 0 {
+		invocation, runErr = d.Manager.DelegateAtWithOptions(ctx, job.AgentID, job.Task, job.WorkDir,
+			externalSessionID, opts, agentshare.Selection{Skills: share.Skills, MCPServers: share.MCPServers})
 	} else {
 		invocation, runErr = delegate(ctx, job.AgentID, job.Task, job.WorkDir)
 	}

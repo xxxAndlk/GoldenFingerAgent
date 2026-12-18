@@ -46,6 +46,17 @@ type Model struct {
 	Source string `json:"source,omitempty"`
 }
 
+// AgentModelConfig 是金手指对其他 Agent 的统一派发配置。
+// 它不保存密钥：模型来自 Magpie 网关，思考强度/上下文只在派发时覆盖，
+// 不会静默改写目标 Agent 的全局配置。
+type AgentModelConfig struct {
+	AgentID         string `json:"agent_id"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	MaxContext      int    `json:"max_context,omitempty"`
+	MaxOutput       int    `json:"max_output,omitempty"`
+}
+
 // Search 保存联网检索的独立凭据（与对话模型分开，便于单独计价/限流）。
 type Search struct {
 	BaseURL string `json:"base_url,omitempty"`
@@ -119,13 +130,14 @@ type Web struct {
 }
 
 type fileShape struct {
-	LLM         LLM         `json:"llm"`
-	Models      []Model     `json:"models,omitempty"`
-	Search      Search      `json:"search,omitempty"`
-	Relay       Relay       `json:"relay,omitempty"`
-	Email       Email       `json:"email,omitempty"`
-	Web         Web         `json:"web,omitempty"`
-	CloudMemory CloudMemory `json:"cloud_memory,omitempty"`
+	LLM         LLM                `json:"llm"`
+	Models      []Model            `json:"models,omitempty"`
+	AgentModels []AgentModelConfig `json:"agent_models,omitempty"`
+	Search      Search             `json:"search,omitempty"`
+	Relay       Relay              `json:"relay,omitempty"`
+	Email       Email              `json:"email,omitempty"`
+	Web         Web                `json:"web,omitempty"`
+	CloudMemory CloudMemory        `json:"cloud_memory,omitempty"`
 }
 
 // Shape 是全部设置的完整快照，供 Save 的回调直接编辑各分区。
@@ -182,6 +194,42 @@ func (s *Store) LLM() LLM {
 	defer s.mu.Unlock()
 	s.reloadLocked()
 	return s.data.LLM
+}
+
+// AgentModels 返回所有 Agent 的统一派发配置。
+func (s *Store) AgentModels() []AgentModelConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+	return append([]AgentModelConfig(nil), s.data.AgentModels...)
+}
+
+// AgentModel 返回某个 Agent 的统一派发配置。
+func (s *Store) AgentModel(agentID string) (AgentModelConfig, bool) {
+	agentID = strings.TrimSpace(agentID)
+	for _, item := range s.AgentModels() {
+		if item.AgentID == agentID {
+			return item, true
+		}
+	}
+	return AgentModelConfig{}, false
+}
+
+// SaveAgentModels 原子替换全部 Agent 统一配置；空列表表示全部恢复默认。
+func (s *Store) SaveAgentModels(items []AgentModelConfig) error {
+	cleaned := make([]AgentModelConfig, 0, len(items))
+	seen := map[string]bool{}
+	for _, item := range items {
+		item.AgentID = strings.TrimSpace(item.AgentID)
+		item.Model = strings.TrimSpace(item.Model)
+		item.ReasoningEffort = strings.TrimSpace(item.ReasoningEffort)
+		if item.AgentID == "" || seen[item.AgentID] {
+			continue
+		}
+		seen[item.AgentID] = true
+		cleaned = append(cleaned, item)
+	}
+	return s.Save(func(f *fileShape) { f.AgentModels = cleaned })
 }
 
 // Models 返回保存的模型方案列表。

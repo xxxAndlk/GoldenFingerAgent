@@ -71,6 +71,21 @@ class AssistantApi {
     return this.request(`/api/settings/agent-models/${encodeURIComponent(id)}/use`, { method: 'POST' });
   }
 
+  getAgentModelConfig() {
+    return this.request('/api/agents/model-config', { method: 'GET' });
+  }
+
+  saveAgentModelConfig(items) {
+    return this.request('/api/agents/model-config', {
+      method: 'PUT',
+      body: JSON.stringify({ items: Array.isArray(items) ? items : [] }),
+    });
+  }
+
+  applyAgentModelConfig() {
+    return this.request('/api/agents/model-config/apply', { method: 'POST', body: JSON.stringify({ confirmed: true }) });
+  }
+
   saveModel(model) {
     return this.request('/api/settings/models', {
       method: 'POST',
@@ -194,10 +209,28 @@ class AssistantApi {
     return this.request(`/api/work-tasks/${encodeURIComponent(id)}`, { method: 'GET' });
   }
 
+  workTaskBoard() {
+    return this.request('/api/work-tasks/board', { method: 'GET' });
+  }
+
   createWorkTask(task) {
     return this.request('/api/work-tasks', {
       method: 'POST',
       body: JSON.stringify(task || {}),
+    });
+  }
+
+  setWorkTaskModel(id, payload = {}) {
+    const body = {
+      model: String(payload.model || ''),
+      reasoning_effort: String(payload.reasoning_effort || ''),
+      max_context: Number(payload.max_context) || 0,
+      max_output: Number(payload.max_output) || 0,
+    };
+    if (Number.isInteger(payload.expected_version)) body.expected_version = payload.expected_version;
+    return this.request(`/api/work-tasks/${encodeURIComponent(id)}/model`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   }
 

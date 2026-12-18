@@ -214,6 +214,16 @@ func main() {
 	agentSessionSvc.Tasks = repos.WorkTasks
 	agentHub := agenthub.New(workspace, filepath.Join(filepath.Dir(settingsPath), "agents.json"))
 	agentHub.Sessions = agentSessionSvc
+	agentHub.ModelDefaults = func(agentID string) agenthub.ModelOptions {
+		cfg, ok := st.AgentModel(agentID)
+		if !ok {
+			return agenthub.ModelOptions{}
+		}
+		return agenthub.ModelOptions{
+			Model: cfg.Model, ReasoningEffort: cfg.ReasoningEffort,
+			MaxContext: cfg.MaxContext, MaxOutput: cfg.MaxOutput,
+		}
+	}
 	sharedRegistry := agentshare.New()
 	sharedRegistry.SetSkillRoots(skillRoots)
 	sharedRegistry.Refresh(workspace, "")
@@ -799,17 +809,20 @@ func (r superAgentWorkerRunner) RunWorker(ctx context.Context, req superagent.Wo
 		}
 	}
 	out, err := r.turns.Run(ctx, agent.TurnRequest{
-		UserID:         req.OwnerID,
-		SessionID:      req.SessionID,
-		Text:           req.Goal,
-		Kind:           "worker",
-		ThreadID:       req.ThreadID,
-		WorkTaskID:     req.TaskID,
-		JobID:          req.JobID,
-		StepController: req.StepController,
-		ContextBlocks:  req.ContextBlocks,
-		ToolProfile:    req.Profile,
-		OnEvent:        onEvent,
+		UserID:          req.OwnerID,
+		SessionID:       req.SessionID,
+		Text:            req.Goal,
+		Kind:            "worker",
+		ThreadID:        req.ThreadID,
+		WorkTaskID:      req.TaskID,
+		JobID:           req.JobID,
+		StepController:  req.StepController,
+		ContextBlocks:   req.ContextBlocks,
+		ToolProfile:     req.Profile,
+		Model:           req.Model,
+		ReasoningEffort: req.ReasoningEffort,
+		MaxOutputTokens: req.MaxOutput,
+		OnEvent:         onEvent,
 	})
 	if err != nil {
 		return nil, err

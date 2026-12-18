@@ -823,3 +823,42 @@ select {
   padding: 0 10px 10px;
 }
 .model-group .model-row { background: var(--surface); }
+
+/* Agent 统一模型配置：一行一个 Agent，派发参数集中管理 */
+.agent-config-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px;
+  margin: 10px 0 12px;
+  border: .5px solid var(--separator);
+  border-radius: 12px;
+  background: var(--fill-2);
+}
+.agent-config-bulk select,
+.agent-config-bulk input { min-width: 110px; flex: 1 1 120px; }
+.agent-config-list { display: grid; gap: 10px; }
+.agent-config-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.2fr) minmax(150px, 1.5fr) repeat(3, minmax(90px, .8fr));
+  gap: 10px;
+  align-items: end;
+  padding: 12px;
+  border: .5px solid var(--separator);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.agent-config-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.agent-config-head strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-config-head small { color: var(--muted); font-size: 11px; }
+.agent-config-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.agent-config-field > span { color: var(--muted); font-size: 11px; }
+.agent-config-field select,
+.agent-config-field input { width: 100%; box-sizing: border-box; }
+.agent-config-row.unsupported { opacity: .62; }
+.agent-config-note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+@media (max-width: 760px) {
+  .agent-config-row { grid-template-columns: 1fr 1fr; }
+}
+.agent-config-save-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }

@@ -126,15 +126,23 @@ type WorkTask struct {
 	CurrentSessionID   string `json:"current_session_id,omitempty"`
 	// ExternalAgentID/ExternalSessionID 记录用户明确登记进金手指的外部 Agent 会话。
 	// 它不是 Worker 的内部会话；Worker 启动时仍会创建自己的 chat_session。
-	ExternalAgentID   string     `json:"external_agent_id,omitempty"`
-	ExternalSessionID string     `json:"external_session_id,omitempty"`
-	Profile           string     `json:"profile"`
-	SourceTriggerID   string     `json:"source_trigger_id,omitempty"`
-	IdempotencyKey    string     `json:"idempotency_key"`
-	Version           int        `json:"version"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	CompletedAt       *time.Time `json:"completed_at,omitempty"`
+	ExternalAgentID   string `json:"external_agent_id,omitempty"`
+	ExternalSessionID string `json:"external_session_id,omitempty"`
+	// Model/ReasoningEffort/MaxContext/MaxOutput 是任务级执行模型覆盖。
+	// 为空表示沿用金手指当前配置；切换只影响后续执行段。
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	MaxContext      int    `json:"max_context,omitempty"`
+	MaxOutput       int    `json:"max_output,omitempty"`
+	// PromptBrief 是任务的短提示词简介，用于列表和 Worker 上下文，不替代 Goal。
+	PromptBrief     string     `json:"prompt_brief,omitempty"`
+	Profile         string     `json:"profile"`
+	SourceTriggerID string     `json:"source_trigger_id,omitempty"`
+	IdempotencyKey  string     `json:"idempotency_key"`
+	Version         int        `json:"version"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
 type WorkTaskLiveState struct {
@@ -189,6 +197,7 @@ func (d *DB) WorkTasks() *WorkTaskRepo { return NewWorkTaskRepo(d) }
 
 const workTaskColumns = `id, owner_user_id, title, goal, completion_criteria, status, priority,
 	current_job_id, current_session_id, external_agent_id, external_session_id,
+	model, reasoning_effort, max_context, max_output, prompt_brief,
 	profile, source_trigger_id, idempotency_key, version,
 	created_at, updated_at, completed_at`
 
@@ -197,8 +206,9 @@ func scanWorkTask(row interface{ Scan(...any) error }) (*WorkTask, error) {
 	var completed sql.NullTime
 	if err := row.Scan(&t.ID, &t.OwnerUserID, &t.Title, &t.Goal, &t.CompletionCriteria,
 		&t.Status, &t.Priority, &t.CurrentJobID, &t.CurrentSessionID,
-		&t.ExternalAgentID, &t.ExternalSessionID, &t.Profile,
-		&t.SourceTriggerID, &t.IdempotencyKey, &t.Version, &t.CreatedAt, &t.UpdatedAt,
+		&t.ExternalAgentID, &t.ExternalSessionID,
+		&t.Model, &t.ReasoningEffort, &t.MaxContext, &t.MaxOutput, &t.PromptBrief,
+		&t.Profile, &t.SourceTriggerID, &t.IdempotencyKey, &t.Version, &t.CreatedAt, &t.UpdatedAt,
 		&completed); err != nil {
 		return nil, err
 	}
@@ -230,10 +240,12 @@ func (r *WorkTaskRepo) Create(ctx context.Context, t *WorkTask) error {
 	_, err := r.q.ExecContext(ctx, `INSERT INTO work_task
 		(id, owner_user_id, title, goal, completion_criteria, status, priority,
 		 current_job_id, current_session_id, external_agent_id, external_session_id,
+		 model, reasoning_effort, max_context, max_output, prompt_brief,
 		 profile, source_trigger_id, idempotency_key, version, created_at, updated_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
 		t.ID, t.OwnerUserID, t.Title, t.Goal, t.CompletionCriteria, t.Status, t.Priority,
 		t.CurrentJobID, t.CurrentSessionID, t.ExternalAgentID, t.ExternalSessionID,
+		t.Model, t.ReasoningEffort, t.MaxContext, t.MaxOutput, t.PromptBrief,
 		t.Profile, t.SourceTriggerID, t.IdempotencyKey, now, now)
 	if isUniqueViolation(err) {
 		return ErrConflict
@@ -406,6 +418,22 @@ func (r *WorkTaskRepo) SetExternalSession(ctx context.Context, ownerID, id, agen
 }
 
 // ListMissingExternalSessions 返回旧版本登记、但还没有 external_* 字段的任务。
+// SetModel 用 CAS 写入任务级模型覆盖。返回 false 表示版本已变化，调用方应刷新。
+func (r *WorkTaskRepo) SetModel(ctx context.Context, ownerID, id string, expectedVersion int,
+	model, effort string, maxContext, maxOutput int, at time.Time) (bool, error) {
+	res, err := r.q.ExecContext(ctx, `UPDATE work_task
+		SET model = ?, reasoning_effort = ?, max_context = ?, max_output = ?,
+		    version = version + 1, updated_at = ?
+		WHERE owner_user_id = ? AND id = ? AND version = ?`,
+		strings.TrimSpace(model), strings.TrimSpace(effort), maxContext, maxOutput, at,
+		ownerID, id, expectedVersion)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (r *WorkTaskRepo) ListMissingExternalSessions(ctx context.Context, limit int) ([]WorkTask, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 500

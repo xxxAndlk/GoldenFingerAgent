@@ -1315,9 +1315,17 @@ ipcMain.handle('assistant:work-task-get', async (_event, id) => {
   await ensureServer();
   return api.getWorkTask(String(id || ''));
 });
+ipcMain.handle('assistant:work-task-board', async () => {
+  await ensureServer();
+  return api.workTaskBoard();
+});
 ipcMain.handle('assistant:work-task-create', async (_event, task) => {
   await ensureServer();
   return api.createWorkTask(task);
+});
+ipcMain.handle('assistant:work-task-model', async (_event, id, payload) => {
+  await ensureServer();
+  return api.setWorkTaskModel(String(id || ''), payload || {});
 });
 ipcMain.handle('assistant:work-task-message', async (_event, id, text, version) => {
   await ensureServer();
@@ -1637,6 +1645,18 @@ ipcMain.handle('settings:get-llm', async () => { await ensureServer(); return ap
 // 完整设置：当前模型 + 模型方案 + 搜索密钥 + 中继（供设置页一次性渲染）
 ipcMain.handle('settings:get-all', async () => { await ensureServer(); return api.getSettings(); });
 ipcMain.handle('settings:get-agent-models', async () => { await ensureServer(); return api.getAgentModels(); });
+ipcMain.handle('settings:get-agent-model-config', async () => {
+  await ensureServer();
+  return api.getAgentModelConfig();
+});
+ipcMain.handle('settings:save-agent-model-config', async (_event, items) => {
+  await ensureServer();
+  return api.saveAgentModelConfig(items);
+});
+ipcMain.handle('settings:apply-agent-model-config', async () => {
+  await ensureServer();
+  return api.applyAgentModelConfig();
+});
 ipcMain.handle('settings:use-agent-model', async (_event, id) => { await ensureServer(); return api.useAgentModel(id); });
 ipcMain.handle('settings:save-model', async (_event, model) => { await ensureServer(); return api.saveModel(model); });
 ipcMain.handle('settings:activate-model', async (_event, id) => { await ensureServer(); return api.activateModel(id); });

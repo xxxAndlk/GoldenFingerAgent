@@ -33,6 +33,9 @@ type AgentJob struct {
 	AgentID     string `json:"agent_id"`
 	// Model 是本次执行指定的模型（Magpie provider/model 或 Agent 原生模型名）；为空表示沿用 Agent 配置。
 	Model           string          `json:"model,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	MaxContext      int             `json:"max_context,omitempty"`
+	MaxOutput       int             `json:"max_output,omitempty"`
 	Task            string          `json:"task"`
 	WorkDir         string          `json:"work_dir"`
 	Status          string          `json:"status"`
@@ -97,11 +100,13 @@ func (r *AgentJobRepo) Create(ctx context.Context, job *AgentJob) error {
 		job.JobRole = AgentJobRolePrimary
 	}
 	_, err := r.q.ExecContext(ctx, `INSERT INTO agent_job
-		(id, owner_user_id, agent_id, model, task, work_dir, status, idempotency_key, attempt,
+		(id, owner_user_id, agent_id, model, reasoning_effort, max_context, max_output,
+		 task, work_dir, status, idempotency_key, attempt,
 		 thread_id, session_id, parent_trigger_id, profile, priority, result_summary,
 		 waiting_kind, waiting_payload_json, version, work_task_id, job_role, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		job.ID, job.OwnerUserID, job.AgentID, job.Model, job.Task, job.WorkDir, job.Status, job.IdempotencyKey,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.ID, job.OwnerUserID, job.AgentID, job.Model, job.ReasoningEffort, job.MaxContext, job.MaxOutput,
+		job.Task, job.WorkDir, job.Status, job.IdempotencyKey,
 		job.ThreadID, job.SessionID, job.ParentTriggerID, job.Profile, job.Priority, job.ResultSummary,
 		job.WaitingKind, string(job.WaitingPayload), job.Version, job.WorkTaskID, job.JobRole,
 		job.CreatedAt, job.UpdatedAt)
@@ -121,7 +126,8 @@ func scanAgentJob(row interface{ Scan(...any) error }) (*AgentJob, error) {
 	var job AgentJob
 	var started, finished, heartbeat sql.NullTime
 	var waitingPayload []byte
-	err := row.Scan(&job.ID, &job.OwnerUserID, &job.AgentID, &job.Model, &job.Task, &job.WorkDir, &job.Status,
+	err := row.Scan(&job.ID, &job.OwnerUserID, &job.AgentID, &job.Model, &job.ReasoningEffort, &job.MaxContext, &job.MaxOutput,
+		&job.Task, &job.WorkDir, &job.Status,
 		&job.IdempotencyKey, &job.ExternalTaskID, &job.Output, &job.Error, &job.Attempt,
 		&job.ThreadID, &job.SessionID, &job.ParentTriggerID, &job.Profile, &job.Priority,
 		&job.ResultSummary, &job.WaitingKind, &waitingPayload, &job.Version,
@@ -142,7 +148,8 @@ func timePointer(value sql.NullTime) *time.Time {
 	return &t
 }
 
-const agentJobColumns = `id, owner_user_id, agent_id, model, task, work_dir, status, idempotency_key,
+const agentJobColumns = `id, owner_user_id, agent_id, model, reasoning_effort, max_context, max_output,
+	task, work_dir, status, idempotency_key,
 	external_task_id, output, error, attempt, thread_id, session_id, parent_trigger_id, profile,
 	priority, result_summary, waiting_kind, waiting_payload_json, version,
 	work_task_id, job_role, created_at, updated_at, started_at, finished_at, heartbeat_at`
@@ -344,6 +351,17 @@ func (r *AgentJobRepo) MarkRunning(ctx context.Context, id string, at time.Time)
 
 // SetSession 在 Worker 执行前把预创建的会话绑定到执行段。
 // 先绑定再执行，Router 与工作台在运行中就能看到并复用同一个会话。
+// SetModelOptions 更新尚未结束的执行段模型参数；运行中的执行段在下一步模型
+// 请求前读取不到新值，但后续执行段和任务页会保持一致。
+func (r *AgentJobRepo) SetModelOptions(ctx context.Context, ownerID, id, model, effort string,
+	maxContext, maxOutput int, at time.Time) error {
+	_, err := r.q.ExecContext(ctx, `UPDATE agent_job
+		SET model = ?, reasoning_effort = ?, max_context = ?, max_output = ?, updated_at = ?
+		WHERE owner_user_id = ? AND id = ? AND status IN (?, ?)`,
+		model, effort, maxContext, maxOutput, at, ownerID, id, AgentJobQueued, AgentJobRunning)
+	return err
+}
+
 func (r *AgentJobRepo) SetSession(ctx context.Context, ownerID, id, sessionID string, at time.Time) error {
 	_, err := r.q.ExecContext(ctx, `UPDATE agent_job SET session_id = ?, updated_at = ?
 		WHERE owner_user_id = ? AND id = ?`, sessionID, at, ownerID, id)

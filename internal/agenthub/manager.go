@@ -68,8 +68,11 @@ type Invocation struct {
 	// 与 TaskID 分开是为了不把 A2A task 与 Agent session 混为一谈。
 	SessionID string `json:"session_id,omitempty"`
 	// Model 是本次派发实际指定的模型（Magpie provider/model 或 Agent 原生模型名）；为空表示沿用 Agent 配置。
-	Model string `json:"model,omitempty"`
-	State string `json:"state,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	MaxContext      int    `json:"max_context,omitempty"`
+	MaxOutput       int    `json:"max_output,omitempty"`
+	State           string `json:"state,omitempty"`
 	// Question/QuestionID/Options 仅在目标 Agent 等待用户输入时返回（BMA awaiting_clarify），
 	// 让调度界面可以就地答复，而不是把整次派发耗到超时。
 	Question   string             `json:"question,omitempty"`
@@ -116,6 +119,8 @@ type Manager struct {
 	OpenCLI     func(context.Context, Agent, string) (Invocation, error)
 	// Magpie 是本机统一模型网关；nil 时只保留各 Agent 自己的配置。
 	Magpie *magpie.Client
+	// ModelDefaults 返回用户为某个 Agent 保存的统一模型配置；显式派发参数优先。
+	ModelDefaults func(agentID string) ModelOptions
 	// Shared 是 Skill/MCP 共享注册表；nil 时只做普通分派。
 	Shared *agentshare.Registry
 	// Sessions 读取并记住其它 Agent 的原生会话；nil 时不能按 session_id 续做。
@@ -591,6 +596,12 @@ func (m *Manager) DelegateAtWithSession(ctx context.Context, agentID, task, requ
 // DelegateAtWithSessionModel 在指定外部 Agent 会话的基础上，再指定本次使用的模型。
 // 模型只对支持 --model/-m 的 CLI 生效；桌面 Agent 仍使用自己配置里的模型。
 func (m *Manager) DelegateAtWithSessionModel(ctx context.Context, agentID, task, requestedWorkDir, sessionID, model string, selection agentshare.Selection) (Invocation, error) {
+	return m.DelegateAtWithOptions(ctx, agentID, task, requestedWorkDir, sessionID, ModelOptions{Model: model}, selection)
+}
+
+// DelegateAtWithOptions 在指定会话的基础上，把统一模型/思考强度/上下文
+// 作为本次派发参数；只在 Agent 明确支持时生效，不修改其全局配置。
+func (m *Manager) DelegateAtWithOptions(ctx context.Context, agentID, task, requestedWorkDir, sessionID string, opts ModelOptions, selection agentshare.Selection) (Invocation, error) {
 	task = strings.TrimSpace(task)
 	if task == "" {
 		return Invocation{}, errors.New("任务不能为空")
@@ -622,6 +633,7 @@ func (m *Manager) DelegateAtWithSessionModel(ctx context.Context, agentID, task,
 	if err != nil {
 		return Invocation{}, err
 	}
+	opts = m.modelOptions(agentID, opts)
 	endpoints, err := m.endpoints()
 	if err != nil {
 		return Invocation{}, err
@@ -668,7 +680,7 @@ func (m *Manager) DelegateAtWithSessionModel(ctx context.Context, agentID, task,
 					continue
 				}
 				if entry.kind == "cli" && agent.Executable != "" {
-					inv, err := m.invokeCLIWithShare(ctx, agent, entry, task, workDir, sessionID, model, selection)
+					inv, err := m.invokeCLIWithOptions(ctx, agent, entry, task, workDir, sessionID, opts, selection)
 					return inv, err, true
 				}
 				if entry.kind == "desktop" && agent.Running {

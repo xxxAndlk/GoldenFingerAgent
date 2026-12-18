@@ -29,16 +29,20 @@ type WorkerEvent struct {
 }
 
 type WorkerRequest struct {
-	OwnerID        string
-	JobID          string
-	TaskID         string
-	ThreadID       string
-	SessionID      string
-	Goal           string
-	Profile        string
-	StepController agent.StepController
-	ContextBlocks  []string
-	OnEvent        func(WorkerEvent)
+	OwnerID         string
+	JobID           string
+	TaskID          string
+	ThreadID        string
+	SessionID       string
+	Goal            string
+	Profile         string
+	Model           string
+	ReasoningEffort string
+	MaxContext      int
+	MaxOutput       int
+	StepController  agent.StepController
+	ContextBlocks   []string
+	OnEvent         func(WorkerEvent)
 }
 
 type WorkerResult struct {
@@ -278,6 +282,8 @@ func (w *WorkerManager) runJob(parent context.Context, job *store.AgentJob) erro
 	result, runErr := w.Runner.RunWorker(ctx, WorkerRequest{
 		OwnerID: job.OwnerUserID, JobID: job.ID, TaskID: job.WorkTaskID, ThreadID: job.ThreadID,
 		SessionID: job.SessionID, Goal: job.Task, Profile: job.Profile,
+		Model: job.Model, ReasoningEffort: job.ReasoningEffort,
+		MaxContext: job.MaxContext, MaxOutput: job.MaxOutput,
 		StepController: controller, ContextBlocks: contextBlocks,
 		OnEvent: func(ev WorkerEvent) {
 			if ev.Kind != "tool" && ev.Kind != "tool_done" && ev.Kind != "clarify" {

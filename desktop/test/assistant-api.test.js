@@ -88,7 +88,9 @@ test('AssistantApi exposes WorkTask, artifact and grant endpoints', async () => 
   });
   await api.listWorkTasks('active', 20);
   await api.getWorkTask('task-1');
-  await api.createWorkTask({ title: 't', goal: 'g', start: true });
+  await api.workTaskBoard();
+  await api.setWorkTaskModel('task-1', { model: 'magpie/next', reasoning_effort: 'high', max_context: 128000, max_output: 8192, expected_version: 2 });
+  await api.createWorkTask({ title: 't', goal: 'g', prompt_brief: '一句话简介', start: true });
   await api.messageWorkTask('task-1', '补充', 3);
   await api.pauseWorkTask('task-1', 3);
   await api.resumeWorkTask('task-1', 4);
@@ -111,6 +113,8 @@ test('AssistantApi exposes WorkTask, artifact and grant endpoints', async () => 
   assert.deepEqual(paths, [
     'GET /api/work-tasks?limit=20&status=active',
     'GET /api/work-tasks/task-1',
+    'GET /api/work-tasks/board',
+    'POST /api/work-tasks/task-1/model',
     'POST /api/work-tasks',
     'POST /api/work-tasks/task-1/messages',
     'POST /api/work-tasks/task-1/pause',
@@ -130,10 +134,14 @@ test('AssistantApi exposes WorkTask, artifact and grant endpoints', async () => 
     'POST /api/work-tasks/task-1/grants',
     'DELETE /api/grants/grant-1',
   ]);
-  assert.deepEqual(JSON.parse(requests[3].body), { text: '补充', expected_version: 3 });
-  assert.deepEqual(JSON.parse(requests[14].body), { expected_version: 2 });
-  assert.deepEqual(JSON.parse(requests[15].body), { expected_version: 2 });
-  assert.deepEqual(JSON.parse(requests[16].body), { expected_version: 2, reason: '改一下' });
+  assert.deepEqual(JSON.parse(requests[3].body), {
+    model: 'magpie/next', reasoning_effort: 'high', max_context: 128000, max_output: 8192, expected_version: 2,
+  });
+  assert.equal(JSON.parse(requests[4].body).prompt_brief, '一句话简介');
+  assert.deepEqual(JSON.parse(requests[5].body), { text: '补充', expected_version: 3 });
+  assert.deepEqual(JSON.parse(requests[16].body), { expected_version: 2 });
+  assert.deepEqual(JSON.parse(requests[17].body), { expected_version: 2 });
+  assert.deepEqual(JSON.parse(requests[18].body), { expected_version: 2, reason: '改一下' });
 });
 
 test('AssistantApi sends local work context with streamed chat', async () => {
@@ -345,8 +353,14 @@ test('AssistantApi lists and applies scanned Agent models', async () => {
   });
   await api.getAgentModels();
   await api.useAgentModel('am_123');
+  await api.getAgentModelConfig();
+  await api.saveAgentModelConfig([{ agent_id: 'claude-code', model: 'magpie/demo', reasoning_effort: 'high' }]);
+  await api.applyAgentModelConfig();
   assert.deepEqual(requests.map(item => `${item.method} ${item.url.replace('http://127.0.0.1:8080', '')}`), [
     'GET /api/settings/agent-models',
     'POST /api/settings/agent-models/am_123/use',
+    'GET /api/agents/model-config',
+    'PUT /api/agents/model-config',
+    'POST /api/agents/model-config/apply',
   ]);
 });

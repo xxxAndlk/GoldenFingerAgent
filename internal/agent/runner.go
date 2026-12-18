@@ -40,7 +40,11 @@ type TurnRequest struct {
 	// StepController 只由 WorkTask Supervisor 注入。
 	StepController StepController
 	ToolProfile    string
-	OnEvent        func(Event)
+	// Model/ReasoningEffort/MaxOutputTokens 允许任务级覆盖；空值沿用运行时设置。
+	Model           string
+	ReasoningEffort string
+	MaxOutputTokens int
+	OnEvent         func(Event)
 }
 
 // TurnOutput 是一轮对话面向调用方的结果。
@@ -144,6 +148,20 @@ func (s *TurnService) Run(ctx context.Context, req TurnRequest) (*TurnOutput, er
 	rt := s.RuntimeFor()
 	if rt == nil {
 		return nil, fmt.Errorf("runtime not configured")
+	}
+	if req.Model != "" || req.ReasoningEffort != "" || req.MaxOutputTokens > 0 {
+		// 只复制运行时，不改变全局设置；模型仍走同一个 LLM Client/网关。
+		cp := *rt
+		if req.Model != "" {
+			cp.Model = req.Model
+		}
+		if req.ReasoningEffort != "" {
+			cp.ReasoningEffort = req.ReasoningEffort
+		}
+		if req.MaxOutputTokens > 0 {
+			cp.MaxOutputTokens = req.MaxOutputTokens
+		}
+		rt = &cp
 	}
 
 	if !req.Internal {

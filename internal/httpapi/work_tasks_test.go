@@ -184,3 +184,38 @@ func TestArtifactAPIAcceptCompletesTask(t *testing.T) {
 func itoa(value int) string {
 	return strconv.Itoa(value)
 }
+
+func TestWorkTaskModelSwitchAndPromptBrief(t *testing.T) {
+	srv, _, _, _ := newWorkTaskServer(t)
+	h := srv.Handler()
+
+	rec := postJSON(t, h, "/api/work-tasks",
+		`{"title":"按阶段换模型","goal":"先把结构理清，再执行","prompt_brief":"先理清结构","profile":"internal"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body)
+	}
+	taskBody := decodeTaskResponse(t, rec)["task"].(map[string]any)
+	taskID := taskBody["id"].(string)
+	version := int(taskBody["version"].(float64))
+	if taskBody["prompt_brief"] != "先理清结构" {
+		t.Fatalf("prompt brief=%v", taskBody["prompt_brief"])
+	}
+
+	// 没有 Magpie 配置时拒绝非空模型，避免写入一个无法执行的模型。
+	rec = postJSON(t, h, "/api/work-tasks/"+taskID+"/model",
+		`{"model":"magpie/next","expected_version":`+itoa(version)+`}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected model status=%d body=%s", rec.Code, rec.Body)
+	}
+
+	// 空模型表示恢复沿用当前配置。
+	rec = postJSON(t, h, "/api/work-tasks/"+taskID+"/model",
+		`{"model":"","reasoning_effort":"high","expected_version":`+itoa(version)+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset model status=%d body=%s", rec.Code, rec.Body)
+	}
+	updated := decodeTaskResponse(t, rec)["task"].(map[string]any)
+	if updated["reasoning_effort"] != "high" || updated["model"] != nil && updated["model"] != "" {
+		t.Fatalf("updated task=%s", rec.Body)
+	}
+}

@@ -90,6 +90,45 @@
     </div>
 
     <div id="settings-view" hidden>
+      <details class="config-card" id="agent-model-config" open>
+        <summary class="config-summary">
+          <span class="config-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M9 17h6"/><circle cx="8" cy="7" r="1.6"/><circle cx="16" cy="12" r="1.6"/><circle cx="12" cy="17" r="1.6"/></svg>
+          </span>
+          <span class="config-head">
+            <strong>Agent 统一模型配置</strong>
+            <small id="agent-model-config-summary">正在读取 Agent…</small>
+          </span>
+          <span class="config-chevron" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7.5 10.2 12 14.6l4.5-4.4"/></svg>
+          </span>
+        </summary>
+        <div class="config-body">
+          <p class="section-description">在这里给所有可调度的 Agent 统一设置 Magpie 模型、思考强度和上下文长度。保存后在派发任务时生效；Claude Code/Pi 不支持每次覆盖上下文窗口，会沿用各自模型的配置。不支持某项参数的 Agent 会标注为“该 Agent 不支持”。</p>
+          <div class="agent-config-bulk" id="agent-config-bulk">
+            <span class="path-text">统一套用：</span>
+            <select id="agent-bulk-model" aria-label="统一模型"><option value="">不改模型</option></select>
+            <select id="agent-bulk-effort" aria-label="统一思考强度">
+              <option value="">不改思考强度</option>
+              <option value="low">low · 快速</option>
+              <option value="high">high · 标准</option>
+              <option value="max">max · 最深入</option>
+            </select>
+            <input id="agent-bulk-context" type="number" min="0" max="2000000" step="1000" placeholder="上下文，如 1000000" aria-label="统一上下文长度">
+            <input id="agent-bulk-output" type="number" min="0" max="200000" step="256" placeholder="最大输出，如 32000" aria-label="统一最大输出">
+            <button id="agent-bulk-apply" class="secondary-button" type="button">套用到支持项</button>
+          </div>
+          <div id="agent-model-config-list" class="agent-config-list" role="list"></div>
+          <div class="form-footer">
+            <span id="agent-model-config-status" class="status-text" role="status">正在读取 Agent 统一配置…</span>
+            <div class="agent-config-save-actions">
+              <button id="apply-agent-model-config" class="secondary-button" type="button" title="把模型写入 Claude Code / Pi / Codex 的本机配置">写入本机 Agent</button>
+              <button id="save-agent-model-config" class="primary-button" type="button">保存全部</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <details class="config-card" id="model-config" open>
         <summary class="config-summary">
           <span class="config-mark" aria-hidden="true">
@@ -109,7 +148,7 @@
               <strong>Magpie 模型（已去重）</strong>
               <button id="agent-model-refresh" class="link-button" type="button">重新扫描</button>
             </div>
-            <p class="section-description">只读取 Magpie 网关当前启用的模型，按 Base URL + 模型 + 接口协议去重；点“使用”即可切换，不需要手动填写。</p>
+            <p class="section-description">只读取 Magpie 网关当前启用的模型，按 Base URL + 模型 + 接口协议去重；点“使用”切换金手指自己的当前模型。进行中任务可在「管家工作台 → 进行中」按阶段换模型，下一执行段生效。</p>
             <div id="agent-model-status" class="path-text" role="status">正在扫描…</div>
             <ul id="agent-model-list" class="model-list"></ul>
           </div>

@@ -75,7 +75,7 @@ func TestRegisterWorkTaskFromExternalSession(t *testing.T) {
 	if got.ExternalAgentID != "ohmygame" || got.ExternalSessionID != "sess-1" ||
 		got.CurrentSessionID != "" || !strings.Contains(got.Goal, "sess-1") ||
 		!strings.Contains(got.Goal, workspace) || !strings.Contains(got.Goal, "只读") ||
-		!strings.Contains(got.Title, "水墨山海") {
+		got.PromptBrief != "整理这个会话的下一步" || !strings.Contains(got.Title, "水墨山海") {
 		t.Fatalf("task not bound to external session: %+v", got)
 	}
 
@@ -87,6 +87,19 @@ func TestRegisterWorkTaskFromExternalSession(t *testing.T) {
 	list, err = tasks.List(ctx, user.ID, "", 10)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("idempotency broken: %d %v", len(list), err)
+	}
+	// 同一会话换一种目标描述仍然应复用任务，而不是重复注册。
+	args2, _ := json.Marshal(map[string]any{
+		"session_ids": []string{"sess-1"},
+		"goal":        "换个说法继续这个会话",
+	})
+	res, err = tool.Execute(ctx, args2, &agent.ToolContext{Session: &agent.Session{UserID: user.ID}})
+	if err != nil || res.Status != agent.StatusOK {
+		t.Fatalf("re-register failed: %v %+v", err, res)
+	}
+	list, err = tasks.List(ctx, user.ID, "", 10)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("session registration duplicated: %d %v", len(list), err)
 	}
 }
 

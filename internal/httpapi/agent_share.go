@@ -102,8 +102,12 @@ func (s *Server) handleUseAgentModel(w http.ResponseWriter, r *http.Request) {
 			model.ID = newModelID()
 			f.Models = append(f.Models, model)
 		}
+		// 点「使用」只切换模型，保留用户已经调好的思考强度/温度；
+		// 上下文和最大输出以新模型的能力值为准。
+		current := f.LLM
 		f.LLM = settings.LLM{
 			BaseURL: model.BaseURL, Model: model.Model, APIKey: model.APIKey, Protocol: model.Protocol,
+			ReasoningEffort: current.ReasoningEffort, Temperature: current.Temperature,
 			MaxContext: model.MaxContext, MaxOutput: model.MaxOutput, Source: model.Source,
 		}
 	})

@@ -207,8 +207,10 @@ WorkTask 跨多条消息、多个执行段和多个渠道保存目标、实时�
 
 | 方法 路径 | 用途 |
 |---|---|
-| `POST /api/work-tasks` | `{"title":"...","goal":"...","completion_criteria":"...","profile":"read|internal|external","start":true}`；`start=false` 时只创建草稿 |
-| `GET /api/work-tasks?status=&limit=100` | 任务列表 |
+| `POST /api/work-tasks` | `{"title":"...","goal":"...","prompt_brief":"一句话提示词简介","completion_criteria":"...","profile":"read|internal|external","model":"provider/model","reasoning_effort":"low|high|max","max_context":N,"max_output":N,"start":true}`；`start=false` 时只创建草稿；`model` 为空表示沿用当前配置 |
+| `GET /api/work-tasks?status=&limit=100` | 任务列表（含 `prompt_brief`、`model`、`reasoning_effort`、`max_context`、`max_output`） |
+| `GET /api/work-tasks/board` | 「进行中」看板：任务、提示词简介、Agent、Worker/外部会话、模型、思考强度、上下文/输出、执行段状态、阶段、等待原因、心跳和持续时间 |
+| `POST /api/work-tasks/{id}/model` | `{"model":"provider/model","reasoning_effort":"high","max_context":128000,"max_output":8192,"expected_version":N}`；只接受 Magpie 当前启用模型；当前执行段不热替换，下一执行段生效；`model=""` 恢复沿用当前配置 |
 | `GET /api/work-tasks/{id}` | 任务 + live_state + Threads + Inbox + Jobs + Artifacts + Checkpoints + Grants + ToolInvocations；Artifact 最新正文在 `artifact_latest` |
 | `POST /api/work-tasks/{id}/messages` | `{"text":"...","expected_version":N}`；等待中的任务会恢复并创建新执行段，其他运行中任务在下一个安全步骤边界消费 |
 | `POST /api/work-tasks/{id}/pause` | `{"expected_version":N}`；在当前安全步骤边界停止，释放 Worker 槽位 |
@@ -443,6 +445,9 @@ WorkTask 跨多条消息、多个执行段和多个渠道保存目标、实时�
 | POST /api/settings/agent-models/{id}/use | 使用指定来源的原始 Key 创建/激活模型方案，并记录 `source` |
 | GET /api/agents/providers | 读取 Magpie 网关状态、已启用模型、额度和用量；不返回供应商密钥 |
 | POST /api/agents/switch | `{"agent_id":"claude","model":"provider/model","confirmed":true}`，调用 Magpie CLI 写入目标 Agent 配置 |
+| GET /api/agents/model-config | 所有可调度 Agent 的统一派发模型配置（模型、思考强度、上下文/输出）及各自支持项 |
+| PUT /api/agents/model-config | `{"items":[{"agent_id":"claude-code","model":"provider/model","reasoning_effort":"high","max_context":1000000,"max_output":32000}]}`；只保存金手指派发配置 |
+| POST /api/agents/model-config/apply | `{"confirmed":true}` 确认后把已保存模型写入 Claude Code/Pi/Codex 本机配置；不写思考强度/上下文 |
 | POST /api/agents/delegate | 同步派发；可选 `model`，CLI 按 `--model`/`-m` 使用指定模型 |
 | POST /api/jobs | 异步派发；可选 `model`，写入 `agent_job.model` 并在执行时传给 CLI |
 | GET /api/agents/share | 共享 Skill/MCP 脱敏目录（按名称+内容去重，MCP 只给 env/header 键名） |
